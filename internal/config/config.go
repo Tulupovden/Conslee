@@ -48,6 +48,11 @@ type ServiceConfig struct {
 	RawStartupTimeout string        `yaml:"startup_timeout"`
 	StartupTimeout    time.Duration `yaml:"-"`
 	HealthPath        string        `yaml:"health_path"`
+
+	// SkipProxyCheck disables the UI "reverse proxy layer" indicator for this
+	// service. Useful when the service sits behind a forward-auth layer
+	// (Authelia, Authentik, oauth2-proxy) that answers the probe itself.
+	SkipProxyCheck bool `yaml:"skip_proxy_check,omitempty"`
 }
 
 type Config struct {

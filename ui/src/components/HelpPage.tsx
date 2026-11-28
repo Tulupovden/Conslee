@@ -44,6 +44,19 @@ const HelpPage: React.FC = () => {
             <pre><code>{t("help.proxy.apache.exampleAfter")}</code></pre>
           </div>
 
+          <h3>{t("help.proxy.caddy.title")}</h3>
+          <p>{t("help.proxy.caddy.description")}</p>
+          <div className="help-code-block">
+            <pre><code>{t("help.proxy.caddy.example")}</code></pre>
+          </div>
+
+          <h3>{t("help.proxy.traefik.title")}</h3>
+          <p>{t("help.proxy.traefik.description")}</p>
+          <div className="help-code-block">
+            <pre><code>{t("help.proxy.traefik.example")}</code></pre>
+          </div>
+          <p>{t("help.proxy.traefik.pangolin")}</p>
+
           <h3>{t("help.proxy.targetUrl.title")}</h3>
           <p>{t("help.proxy.targetUrl.description")}</p>
           <div className="help-code-block">

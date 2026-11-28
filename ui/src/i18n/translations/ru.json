@@ -99,7 +99,19 @@
     "proxyUnhealthy": "Проблема на участке прокси",
     "proxyUnhealthyWarning": "Прокси ({{host}}) не отвечает. Проверьте конфигурацию nginx/apache и доступность приложения.",
     "targetUnhealthy": "Проблема на участке контейнера",
-    "targetUnhealthyWarning": "Приложение не получает отклик от контейнера по адресу {{target}}. Проверьте Target URL и состояние контейнера."
+    "targetUnhealthyWarning": "Приложение не получает отклик от контейнера по адресу {{target}}. Проверьте Target URL и состояние контейнера.",
+    "apply": "Применить",
+    "discard": "Отменить",
+    "saving": "Сохранение…",
+    "unsavedChanges": "Несохранённые изменения",
+    "saveFailed": "Не удалось сохранить изменения",
+    "gated": "Слой аутентификации",
+    "proxyGatedHint": "Запрос перехватил слой аутентификации перед {{host}} (редирект на вход SSO или 401/403). Для сервиса за Authelia/Authentik/oauth2-proxy это нормально — исправлять нечего. Учти: в цепочке запросов к этому хосту Conslee нет, поэтому пробуждение по требованию не работает, пока трафик не пойдёт через Conslee.",
+    "targetGatedHint": "Приложение по адресу {{target}} требует аутентификации (401/403), поэтому его доступность нельзя проверить автоматически. Это не ошибка.",
+    "skipProxyCheckLabel": "Не проверять внешний reverse-proxy",
+    "skipProxyCheckHelp": "Включи, если перед Conslee стоит forward-auth/SSO прокси и отвечает на пробу сам, либо сервис вообще недоступен из Conslee.",
+    "hostOptional": "необязательно для режима по расписанию",
+    "targetOptional": "необязательно для режима по расписанию"
   },
   "serviceList": {
     "empty": "Нет сервисов в этой вкладке"
@@ -131,7 +143,10 @@
     "idleReaperInterval": "Интервал idle reaper:",
     "idleReaperIntervalHelp": "Интервал, с которым проверяются и останавливаются простаивающие сервисы. Формат: число + единица времени (s, m, h). Например:",
     "close": "Закрыть",
-    "save": "Сохранить"
+    "save": "Сохранить",
+    "serverTime": "Часы планировщика:",
+    "serverTimeHelp": "Расписания считаются по этим часам — они берутся из таймзоны контейнера (переменная TZ или монтирование /etc/localtime).",
+    "serverTimeMismatch": "Эти часы расходятся с твоим браузером на {{hours}} ч, поэтому запуск и остановка по расписанию сдвинуты."
   },
   "app": {
     "deleteConfirm": "Удалить сервис \"{{name}}\"?"
@@ -164,6 +179,17 @@
         "description": "В настройках сервиса укажите targetUrl на адрес, который раньше был в вашем прокси:",
         "example1": "Если в прокси было: proxy_pass http://127.0.0.1:9000\nТо targetUrl: http://127.0.0.1:9000",
         "example2": "Если в прокси был HTTPS, но вы изменили его на HTTP для Conslee:\nПрокси: proxy_pass http://127.0.0.1:8800\nTargetUrl: https://127.0.0.1:9000  # Здесь используйте HTTPS"
+      },
+      "caddy": {
+        "title": "Caddy",
+        "description": "Направь Caddy на Conslee вместо самого приложения. Caddy сохраняет исходный заголовок Host, поэтому Conslee различает сервисы по домену — менять нужно только адрес апстрима.",
+        "example": "app.example.com {\n    reverse_proxy 127.0.0.1:8800\n}\n\n# Caddy в Docker в одной сети с Conslee:\napp.example.com {\n    reverse_proxy conslee:8800\n}"
+      },
+      "traefik": {
+        "title": "Traefik (и Pangolin)",
+        "description": "Заведи отдельный router на сервис: в правиле — домен сервиса, бэкендом — Conslee. Проброс исходного Host (passHostHeader) должен остаться включённым, иначе Conslee не поймёт, к какому сервису относится запрос.",
+        "example": "http:\n  routers:\n    app:\n      rule: \"Host(`app.example.com`)\"\n      entryPoints: [web]\n      service: conslee\n\n  services:\n    conslee:\n      loadBalancer:\n        servers:\n          - url: \"http://conslee:8800\"\n        passHostHeader: true",
+        "pangolin": "Pangolin сам управляет Traefik: создай ресурс, у которого целью указан Conslee (а не приложение), и оставь проброс заголовка Host включённым. То же правило подходит любой панели на Traefik."
       }
     },
     "usage": {
@@ -231,4 +257,3 @@
     "close": "Закрыть"
   }
 }
-

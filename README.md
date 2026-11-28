@@ -34,7 +34,7 @@ Whether you're running development environments, staging servers, internal tools
 
 - Docker and Docker Compose installed
 - Access to Docker socket (`/var/run/docker.sock`)
-- A reverse proxy (nginx, Apache, etc.) for production use
+- A reverse proxy (nginx, Apache, Caddy, Traefik/Pangolin, Nginx Proxy Manager) for production use
 
 ### Quick Start with Docker Compose
 
@@ -113,7 +113,7 @@ The configuration file will be automatically created with defaults in the `confi
 
 ## Proxy Configuration
 
-For Conslee to track traffic and work in 'on demand' mode, you need to configure your external proxy (nginx, Apache, etc.) to forward requests to Conslee instead of directly to containers. When a user makes an HTTP request to your service, Conslee detects it, automatically starts the required containers if they're stopped, and then forwards the request to the service.
+For Conslee to track traffic and work in 'on demand' mode, you need to configure your external proxy (nginx, Apache, Caddy, Traefik/Pangolin, NPM, ...) to forward requests to Conslee instead of directly to containers. Two rules always apply: the upstream is Conslee (never the application), and the client's `Host` header must reach Conslee unchanged. When a user makes an HTTP request to your service, Conslee detects it, automatically starts the required containers if they're stopped, and then forwards the request to the service.
 
 ### Important Notes
 
@@ -181,6 +181,90 @@ ProxyPassReverse / http://127.0.0.1:8800/
 </Proxy>
 ```
 
+### Caddy Configuration
+
+**Before** (direct to container):
+
+```caddyfile
+app.example.com {
+    reverse_proxy 127.0.0.1:9000
+}
+```
+
+**After** (via Conslee):
+
+```caddyfile
+app.example.com {
+    reverse_proxy 127.0.0.1:8800   # Conslee's listen address
+}
+```
+
+Caddy forwards the client's `Host` header unchanged, so Conslee sees `app.example.com` and knows which service the request belongs to — no extra headers are needed. If Caddy runs in Docker on the same network as Conslee, use the container name instead:
+
+```caddyfile
+app.example.com {
+    reverse_proxy conslee:8800
+}
+```
+
+Note that Caddy's `forward_auth` (or any SSO gate) must sit **behind** Conslee, not in front of it — otherwise unauthenticated traffic never reaches Conslee and on-demand wake-up cannot work. See [Services Behind an Authentication Proxy](#services-behind-an-authentication-proxy).
+
+### Traefik Configuration
+
+Traefik needs one router per service with the service hostname as the rule, and Conslee as the backend. **Host-header forwarding must stay enabled** (`passHostHeader`, on by default) or Conslee cannot tell the services apart.
+
+File provider (`dynamic.yml`):
+
+```yaml
+http:
+  routers:
+    app:
+      rule: "Host(`app.example.com`)"
+      entryPoints: [web]
+      service: conslee
+    other:
+      rule: "Host(`other.example.com`)"
+      entryPoints: [web]
+      service: conslee
+
+  services:
+    conslee:
+      loadBalancer:
+        servers:
+          - url: "http://conslee:8800"
+        passHostHeader: true
+```
+
+Or with the Docker provider — the labels go on the **Conslee** container, one router per managed service:
+
+```yaml
+services:
+  app:
+    image: your-app
+    labels:
+      # the application itself must NOT be published by Traefik,
+      # otherwise requests bypass Conslee and it can never wake it up
+      - "traefik.enable=false"
+
+  conslee:
+    image: ghcr.io/tulupovden/conslee:latest
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=homelab"
+      - "traefik.http.routers.app.rule=Host(`app.example.com`)"
+      - "traefik.http.routers.app.entrypoints=websecure"
+      - "traefik.http.services.app.loadbalancer.server.url=http://conslee:8800"
+      - "traefik.http.services.app.loadbalancer.passhostheader=true"
+```
+
+Rules of thumb that apply to every proxy:
+
+- the upstream is always Conslee, never the application;
+- the hostname in the router rule must match the service's `host` field in Conslee;
+- an unknown host is answered by the outer proxy (Traefik replies `404`), which is the correct behaviour.
+
+**Pangolin** drives Traefik itself, so there is no separate Traefik config to write: create a resource whose target points to Conslee's address on the shared Docker network and leave host-header forwarding on. The same applies to any other dashboard that generates Traefik config.
+
 ### Service targetUrl Configuration
 
 In the service settings, set `targetUrl` to the address that was previously in your proxy:
@@ -221,7 +305,105 @@ You can configure services to run on specific days and time windows. Select week
 
 Optionally specify a health check path (e.g., `/health`, `/api/status`). Conslee will check this endpoint to verify the service is ready before routing traffic. Leave empty to disable health checks.
 
+### Settings are applied explicitly
+
+The service settings panel keeps your edits local until you press **Apply** (or **Discard** to drop them). Nothing is written while you type, so a background refresh can no longer swallow half of your changes.
+
+## Networking, Users and Timezones
+
+### Bridge networking instead of host mode
+
+`network_mode: host` is only a convenience of the example. Conslee works fine on a user-defined bridge network:
+
+```yaml
+services:
+  conslee:
+    build: .
+    container_name: conslee
+    restart: unless-stopped
+    environment:
+      - DOCKER_HOST=unix:///var/run/docker.sock
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./config:/app/config
+    ports:
+      - "8800:8800"
+    networks:
+      - homelab
+
+networks:
+  homelab:
+    external: true
+```
+
+Two things to remember in bridge mode:
+
+- publish Conslee's port (`8800:8800`) and point your external proxy at it;
+- in `targetUrl` use the **container's internal port** and, if Conslee shares the network, the container name: `http://it-tools:80` — not the host-mapped `192.168.0.180:8003`. The same applies to the TCP readiness check Conslee performs after starting a container.
+
+### Running as non-root (docker-socket-proxy)
+
+Conslee talks to the Docker API through the official Go client and honours `DOCKER_HOST`, so root is not required. Put a socket proxy (for example `tecnativa/docker-socket-proxy`) in front of the socket and keep Conslee unprivileged:
+
+```yaml
+services:
+  docker-proxy:
+    image: tecnativa/docker-socket-proxy
+    environment:
+      - CONTAINERS=1
+      - POST=1
+      - ALLOW_START=1
+      - ALLOW_STOP=1
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+
+  conslee:
+    image: ghcr.io/tulupovden/conslee:latest
+    environment:
+      - DOCKER_HOST=tcp://docker-proxy:2375
+    user: "1000:1000"
+    ports:
+      - "8800:8800"
+```
+
+### Timezones
+
+Schedules are evaluated with the clock **inside the Conslee container**. If the container runs in UTC while you configure `08:00` expecting local time, everything shifts by the offset — services start and stop at the wrong hours, or not at all.
+
+The current scheduler clock and timezone are shown in **System Settings** (and printed to the log as `local time: ...` on startup). If it does not match your browser, fix it with either:
+
+```yaml
+environment:
+  - TZ=Europe/Berlin   # any IANA zone; use UTC if you prefer
+```
+
+or, to always follow the host:
+
+```yaml
+volumes:
+  - /etc/localtime:/etc/localtime:ro
+```
+
+`TZ` wins over a mounted `/etc/localtime`, so set only one of them.
+
+## Services Behind an Authentication Proxy
+
+A very common homelab layout is `nginx/NPM → forward-auth (Authelia, Authentik, oauth2-proxy) → Conslee → app`. In that case the health probe never reaches Conslee: the auth layer answers it with a redirect to the identity provider or with `401/403`.
+
+Conslee reports this as a neutral **🔒 authentication gate** instead of a red "proxy layer issue" — nothing is broken. Two things to know:
+
+1. **On-demand wake-up does not work behind such a gate.** For on-demand or combined mode the chain has to be `proxy → Conslee → app`; if the SSO layer sits in front of Conslee, unauthenticated traffic (including the probe) never reaches it. Use schedule mode, or move the auth gate behind Conslee.
+2. If you want to silence the indicator for a single service, enable **Skip reverse-proxy health check** in its settings (or set `skip_proxy_check: true` in `config/config.yml`). The container-side check keeps working.
+
+If you do want the probe to pass the gate, add a narrow bypass rule for exactly the health path in your SSO configuration — do not disable authentication for the whole host just to make the light turn green.
+
 ## Troubleshooting
+
+### First request after a cold start fails
+
+Some applications bind their port early and then restart the listener once the model or data is loaded — the very first connection is refused or reset. When Conslee itself started the container (a cold start), it now **replays the request** for up to `startup_timeout` instead of returning 502 to the client: a GET/HEAD request is sent again, and a request with a body is buffered (up to 8 MiB) and replayed byte-for-byte. WebSocket upgrades and bodies larger than 8 MiB are never retried.
+
+If the first request still fails, the application needs longer than `startup_timeout` to accept connections, or it does not answer on the `health_path` Conslee waits for — raise the timeout, or set a `health_path` that only becomes available when the app is really ready.
 
 ### Proxy Layer Issues
 

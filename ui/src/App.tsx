@@ -14,6 +14,7 @@ import MainHeader from "./components/MainHeader";
 import { guessTargetFromSelectionImpl } from "./utils/guessTargetFromSelection"
 import ServiceList from "./components/ServiceList";
 import HelpPage from "./components/HelpPage";
+import type { SaveResult } from "./components/ServiceCard";
 import { useI18n } from "./i18n/I18nContext";
 import { useServices } from "./hooks/useServices";
 import { useSystem } from "./hooks/useSystem";
@@ -150,18 +151,25 @@ const App: React.FC = () => {
       startupTimeout?: string;
       host?: string;
       enabled?: boolean;
+      skipProxyCheck?: boolean;
     },
-  ) => {
+  ): Promise<SaveResult> => {
     setSaving(true);
     try {
-      await fetch(`/api/services/${encodeURIComponent(svc.name)}/settings`, {
+      const res = await fetch(`/api/services/${encodeURIComponent(svc.name)}/settings`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(patch),
       });
+      if (!res.ok) {
+        const text = (await res.text()).trim();
+        return { ok: false, error: text || `HTTP ${res.status}` };
+      }
       await fetchServices();
+      return { ok: true };
     } catch (e) {
       console.error("Failed to update service", e);
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
     } finally {
       setSaving(false);
     }

@@ -99,7 +99,19 @@
     "proxyUnhealthy": "Problema na camada de proxy",
     "proxyUnhealthyWarning": "O proxy reverso ({{host}}) não está respondendo. Verifique o roteamento nginx/apache entre o proxy e sua aplicação.",
     "targetUnhealthy": "Problema na camada de contêiner",
-    "targetUnhealthyWarning": "A aplicação não recebe resposta do contêiner em {{target}}. Verifique a URL de destino e o estado do contêiner."
+    "targetUnhealthyWarning": "A aplicação não recebe resposta do contêiner em {{target}}. Verifique a URL de destino e o estado do contêiner.",
+    "apply": "Apply",
+    "discard": "Discard",
+    "saving": "Saving…",
+    "unsavedChanges": "Unsaved changes",
+    "saveFailed": "Could not save changes",
+    "gated": "Authentication gate",
+    "proxyGatedHint": "An authentication layer in front of {{host}} answered the probe (redirect to an SSO login, or 401/403). This is normal for a service protected by Authelia/Authentik/oauth2-proxy — nothing to fix. Note that Conslee is not in the request chain for this host, so on-demand wake-up does not work until the traffic goes through Conslee.",
+    "targetGatedHint": "The application at {{target}} requires authentication (401/403), so its health cannot be checked automatically. This is not an error.",
+    "skipProxyCheckLabel": "Skip reverse-proxy health check",
+    "skipProxyCheckHelp": "Enable this when a forward-auth / SSO proxy sits in front of Conslee and answers the probe itself, or when the service is not reachable from Conslee at all.",
+    "hostOptional": "optional for schedule only",
+    "targetOptional": "optional for schedule only"
   },
   "serviceList": {
     "empty": "Nenhum serviço nesta aba"
@@ -131,7 +143,10 @@
     "idleReaperInterval": "Intervalo do coletor de inativos:",
     "idleReaperIntervalHelp": "Intervalo no qual os serviços inativos são verificados e interrompidos. Formato: número + unidade de tempo (s, m, h). Por exemplo:",
     "close": "Fechar",
-    "save": "Salvar"
+    "save": "Salvar",
+    "serverTime": "Scheduler clock:",
+    "serverTimeHelp": "Schedules are evaluated with this clock, taken from the container timezone (TZ env var or /etc/localtime mount).",
+    "serverTimeMismatch": "This clock differs from your browser by {{hours}} h, so scheduled start/stop happens at that offset."
   },
   "app": {
     "deleteConfirm": "Excluir serviço \"{{name}}\"?"
@@ -164,6 +179,17 @@
         "description": "Nas configurações do serviço, defina targetUrl para o endereço que estava anteriormente no seu proxy:",
         "example1": "Se o proxy era: proxy_pass http://127.0.0.1:9000\nEntão targetUrl: http://127.0.0.1:9000",
         "example2": "Se o proxy era HTTPS mas você o alterou para HTTP para o Conslee:\nProxy: proxy_pass http://127.0.0.1:8800\nTargetUrl: https://127.0.0.1:9000  # Use HTTPS aqui"
+      },
+      "caddy": {
+        "title": "Caddy",
+        "description": "Point Caddy at Conslee instead of the application. Caddy keeps the original Host header, so Conslee can route by hostname; you only need to change the upstream address.",
+        "example": "app.example.com {\n    reverse_proxy 127.0.0.1:8800\n}\n\n# Caddy in Docker on the same network as Conslee:\napp.example.com {\n    reverse_proxy conslee:8800\n}"
+      },
+      "traefik": {
+        "title": "Traefik (and Pangolin)",
+        "description": "Create one router per service, use the service hostname as the rule and Conslee as the backend. Keep host-header forwarding enabled (passHostHeader), otherwise Conslee cannot tell which service the request is for.",
+        "example": "http:\n  routers:\n    app:\n      rule: \"Host(`app.example.com`)\"\n      entryPoints: [web]\n      service: conslee\n\n  services:\n    conslee:\n      loadBalancer:\n        servers:\n          - url: \"http://conslee:8800\"\n        passHostHeader: true",
+        "pangolin": "Pangolin manages Traefik for you: create a resource whose target is Conslee (not the application) and leave host-header preservation on. The same rule applies to any Traefik-based dashboard."
       }
     },
     "usage": {
@@ -231,4 +257,3 @@
     "close": "Fechar"
   }
 }
-

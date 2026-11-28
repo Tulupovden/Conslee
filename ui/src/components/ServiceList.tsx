@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import type { ServiceStatus } from "../types";
-import ServiceCard, { ServiceSettingsPatch } from "./ServiceCard";
+import ServiceCard, { ServiceSettingsPatch, SaveResult } from "./ServiceCard";
 import { useI18n } from "../i18n/I18nContext";
 
 type Props = {
@@ -9,7 +9,7 @@ type Props = {
     editing: string[];
     setEditing: React.Dispatch<React.SetStateAction<string[]>>;
     saving: boolean;
-    onSaveSettings: (svc: ServiceStatus, patch: ServiceSettingsPatch) => void;
+    onSaveSettings: (svc: ServiceStatus, patch: ServiceSettingsPatch) => Promise<SaveResult>;
     onStart: (name: string) => void;
     onStop: (name: string) => void;
     onDelete: (name: string) => void;

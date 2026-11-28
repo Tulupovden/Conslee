@@ -21,7 +21,7 @@ const CustomDropdown: React.FC<Props> = ({
   options,
   value,
   onChange,
-  placeholder = "Выберите...",
+  placeholder = "Select...",
   disabled = false,
   className = "",
   id,
@@ -248,7 +248,7 @@ const CustomDropdown: React.FC<Props> = ({
           >
             <div className="custom-dropdown-menu-inner">
               {availableOptions.length === 0 ? (
-                <div className="custom-dropdown-empty">Нет доступных опций</div>
+                <div className="custom-dropdown-empty">No options available</div>
               ) : (
                 availableOptions.map((option) => {
                   const optionIndex = options.indexOf(option);

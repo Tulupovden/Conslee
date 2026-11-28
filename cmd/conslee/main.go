@@ -143,6 +143,10 @@ func main() {
 
 	go p.StartIdleReaper(ctx, cfg.IdleReaper.Interval)
 
+	// Schedules use the clock inside the container. Print it so timezone
+	// mismatches (TZ / /etc/localtime) are obvious in the logs.
+	log.Printf("local time: %s (%s)", time.Now().Format(time.RFC3339), time.Local)
+
 	// Start server
 	serverErr := make(chan error, 1)
 	go func() {

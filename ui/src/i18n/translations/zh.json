@@ -99,7 +99,19 @@
     "proxyUnhealthy": "代理层问题",
     "proxyUnhealthyWarning": "反向代理（{{host}}）无响应。请检查nginx/apache在代理和应用程序之间的路由。",
     "targetUnhealthy": "容器层问题",
-    "targetUnhealthyWarning": "应用程序无法从{{target}}的容器获得响应。请检查目标URL和容器状态。"
+    "targetUnhealthyWarning": "应用程序无法从{{target}}的容器获得响应。请检查目标URL和容器状态。",
+    "apply": "Apply",
+    "discard": "Discard",
+    "saving": "Saving…",
+    "unsavedChanges": "Unsaved changes",
+    "saveFailed": "Could not save changes",
+    "gated": "Authentication gate",
+    "proxyGatedHint": "An authentication layer in front of {{host}} answered the probe (redirect to an SSO login, or 401/403). This is normal for a service protected by Authelia/Authentik/oauth2-proxy — nothing to fix. Note that Conslee is not in the request chain for this host, so on-demand wake-up does not work until the traffic goes through Conslee.",
+    "targetGatedHint": "The application at {{target}} requires authentication (401/403), so its health cannot be checked automatically. This is not an error.",
+    "skipProxyCheckLabel": "Skip reverse-proxy health check",
+    "skipProxyCheckHelp": "Enable this when a forward-auth / SSO proxy sits in front of Conslee and answers the probe itself, or when the service is not reachable from Conslee at all.",
+    "hostOptional": "optional for schedule only",
+    "targetOptional": "optional for schedule only"
   },
   "serviceList": {
     "empty": "此标签页中没有服务"
@@ -131,7 +143,10 @@
     "idleReaperInterval": "空闲清理间隔：",
     "idleReaperIntervalHelp": "检查并停止空闲服务的间隔。格式：数字 + 时间单位（s, m, h）。例如：",
     "close": "关闭",
-    "save": "保存"
+    "save": "保存",
+    "serverTime": "Scheduler clock:",
+    "serverTimeHelp": "Schedules are evaluated with this clock, taken from the container timezone (TZ env var or /etc/localtime mount).",
+    "serverTimeMismatch": "This clock differs from your browser by {{hours}} h, so scheduled start/stop happens at that offset."
   },
   "app": {
     "deleteConfirm": "删除服务\"{{name}}\"？"
@@ -164,6 +179,17 @@
         "description": "在服务设置中，将targetUrl设置为之前在代理中的地址：",
         "example1": "如果代理是：proxy_pass http://127.0.0.1:9000\n那么targetUrl：http://127.0.0.1:9000",
         "example2": "如果代理是HTTPS，但您将其更改为HTTP用于Conslee：\n代理：proxy_pass http://127.0.0.1:8800\nTargetUrl：https://127.0.0.1:9000  # 这里使用HTTPS"
+      },
+      "caddy": {
+        "title": "Caddy",
+        "description": "Point Caddy at Conslee instead of the application. Caddy keeps the original Host header, so Conslee can route by hostname; you only need to change the upstream address.",
+        "example": "app.example.com {\n    reverse_proxy 127.0.0.1:8800\n}\n\n# Caddy in Docker on the same network as Conslee:\napp.example.com {\n    reverse_proxy conslee:8800\n}"
+      },
+      "traefik": {
+        "title": "Traefik (and Pangolin)",
+        "description": "Create one router per service, use the service hostname as the rule and Conslee as the backend. Keep host-header forwarding enabled (passHostHeader), otherwise Conslee cannot tell which service the request is for.",
+        "example": "http:\n  routers:\n    app:\n      rule: \"Host(`app.example.com`)\"\n      entryPoints: [web]\n      service: conslee\n\n  services:\n    conslee:\n      loadBalancer:\n        servers:\n          - url: \"http://conslee:8800\"\n        passHostHeader: true",
+        "pangolin": "Pangolin manages Traefik for you: create a resource whose target is Conslee (not the application) and leave host-header preservation on. The same rule applies to any Traefik-based dashboard."
       }
     },
     "usage": {
@@ -231,4 +257,3 @@
     "close": "关闭"
   }
 }
-

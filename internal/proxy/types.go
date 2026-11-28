@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"conslee/internal/config"
@@ -39,10 +40,102 @@ func (s *ServiceSchedule) ModeString() string {
 }
 
 type ServiceState struct {
+	// mu guards everything below. Readers (scheduler, proxy, API) take a
+	// snapshot; writers (API handlers) apply changes inside update().
+	mu           sync.RWMutex
 	Config       config.ServiceConfig
 	Target       *url.URL
 	LastActivity time.Time
 	Schedule     *ServiceSchedule
+
+	// startMu serialises container starts for this service: concurrent
+	// requests must not race each other (and each other's readiness waits)
+	// while the containers are booting.
+	startMu sync.Mutex
+	// startedAt is the moment the containers were last started by Conslee.
+	// Guarded by startMu.
+	startedAt time.Time
+
+	// active counts requests currently being served. Guarded by mu.
+	active int
+}
+
+// ServiceSnapshot is a consistent copy of the mutable service state.
+type ServiceSnapshot struct {
+	Config       config.ServiceConfig
+	Target       *url.URL
+	Schedule     *ServiceSchedule
+	LastActivity time.Time
+	// Active is the number of requests being served right now.
+	Active int
+}
+
+func (s *ServiceState) snapshot() ServiceSnapshot {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return ServiceSnapshot{
+		Config:       s.Config,
+		Target:       s.Target,
+		Schedule:     s.Schedule,
+		LastActivity: s.LastActivity,
+		Active:       s.active,
+	}
+}
+
+// HasActiveRequests reports whether a request is being served right now.
+func (s ServiceSnapshot) HasActiveRequests() bool {
+	return s.Active > 0
+}
+
+// beginRequest / endRequest bracket a request. A service with a request in
+// flight is never considered idle: WebSocket sessions (a web desktop, a
+// document editor) and long downloads stay open for far longer than any idle
+// timeout, and killing the container under them breaks the session.
+func (s *ServiceState) beginRequest() {
+	s.mu.Lock()
+	s.active++
+	s.mu.Unlock()
+}
+
+func (s *ServiceState) endRequest() {
+	s.mu.Lock()
+	if s.active > 0 {
+		s.active--
+	}
+	s.mu.Unlock()
+}
+
+// update applies fn while holding the write lock.
+func (s *ServiceState) update(fn func(*ServiceState)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	fn(s)
+}
+
+// touch records activity from a served request.
+func (s *ServiceState) touch() {
+	s.mu.Lock()
+	s.LastActivity = time.Now()
+	s.mu.Unlock()
+}
+
+// inStartupWindow reports whether the containers were started recently enough
+// that the application may still be finishing its own startup (binding its
+// port, restarting the listener). Requests that arrive in this window retry
+// instead of returning 502.
+func (s *ServiceState) inStartupWindow() bool {
+	s.startMu.Lock()
+	defer s.startMu.Unlock()
+
+	if s.startedAt.IsZero() {
+		return false
+	}
+
+	window := s.snapshot().Config.StartupTimeout
+	if window <= 0 {
+		window = 30 * time.Second
+	}
+	return time.Since(s.startedAt) < window
 }
 
 // DTOs
@@ -66,12 +159,18 @@ type ServiceStatusDTO struct {
 	StartupTimeout string              `json:"startupTimeout"`
 	TargetURL      string              `json:"targetUrl"`
 	HealthPath     string              `json:"healthPath"`
+	SkipProxyCheck bool                `json:"skipProxyCheck"`
 	Schedule       *ServiceScheduleDTO `json:"schedule,omitempty"`
 }
 
 type SystemStatusDTO struct {
 	ListenAddr         string `json:"listenAddr"`
 	IdleReaperInterval string `json:"idleReaperInterval"`
+	// TimeZone / Now expose the clock the scheduler actually uses, so a
+	// timezone mismatch (container in UTC, browser local time) is visible in
+	// the UI instead of silently shifting every schedule.
+	TimeZone string `json:"timeZone"`
+	Now      string `json:"now"`
 }
 
 type DockerPortDTO struct {
@@ -154,7 +253,7 @@ func ParseSchedule(sc *config.ScheduleConfig, mode string) *ServiceSchedule {
 	return &m
 }
 
-func (s *ServiceState) ShouldBeUp(now time.Time) bool {
+func (s ServiceSnapshot) ShouldBeUp(now time.Time) bool {
 	if s.Schedule == nil {
 		return false
 	}
@@ -173,4 +272,9 @@ func (s *ServiceState) ShouldBeUp(now time.Time) bool {
 		return mins >= sch.StartMinutes && mins < sch.StopMinutes
 	}
 	return mins >= sch.StartMinutes || mins < sch.StopMinutes
+}
+
+// ShouldBeUp is a convenience wrapper that reads a consistent snapshot.
+func (s *ServiceState) ShouldBeUp(now time.Time) bool {
+	return s.snapshot().ShouldBeUp(now)
 }

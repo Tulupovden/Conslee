@@ -27,6 +27,7 @@ type CreateServiceRequest struct {
 	IdleTimeout    string   `json:"idleTimeout"`
 	StartupTimeout string   `json:"startupTimeout"`
 	HealthPath     string   `json:"healthPath"`
+	SkipProxyCheck bool     `json:"skipProxyCheck"`
 	Schedule       *struct {
 		Days  []string `json:"days"`
 		Start string   `json:"start"`
@@ -53,6 +54,7 @@ type UpdateServiceRequest struct {
 	StartupTimeout *string   `json:"startupTimeout,omitempty"`
 	Host           *string   `json:"host,omitempty"`
 	Enabled        *bool     `json:"enabled,omitempty"`
+	SkipProxyCheck *bool     `json:"skipProxyCheck,omitempty"`
 }
 
 const probeAllowWakeHeader = "X-Conslee-Probe-Allow-Wake"
@@ -75,10 +77,9 @@ type ProbeResponse struct {
 }
 
 func (c *Conslee) serviceStatus(ctx context.Context, svc *ServiceState) (*ServiceStatusDTO, error) {
-	names := svc.Config.Containers
-	if len(names) == 0 && svc.Config.ContainerName != "" {
-		names = []string{svc.Config.ContainerName}
-	}
+	snap := svc.snapshot()
+
+	names := containerNames(snap.Config)
 
 	running := false
 	for _, name := range names {
@@ -97,25 +98,26 @@ func (c *Conslee) serviceStatus(ctx context.Context, svc *ServiceState) (*Servic
 	}
 
 	dto := &ServiceStatusDTO{
-		Name:           svc.Config.Name,
-		Host:           svc.Config.Host,
+		Name:           snap.Config.Name,
+		Host:           snap.Config.Host,
 		Containers:     names,
-		Mode:           svc.Config.Mode,
-		Enabled:        !svc.Config.Disabled,
+		Mode:           snap.Config.Mode,
+		Enabled:        !snap.Config.Disabled,
 		Running:        running,
-		LastActivity:   svc.LastActivity,
-		IdleTimeout:    svc.Config.IdleTimeout.String(),
-		StartupTimeout: svc.Config.StartupTimeout.String(),
-		TargetURL:      svc.Config.TargetURL,
-		HealthPath:     svc.Config.HealthPath,
+		LastActivity:   snap.LastActivity,
+		IdleTimeout:    snap.Config.IdleTimeout.String(),
+		StartupTimeout: snap.Config.StartupTimeout.String(),
+		TargetURL:      snap.Config.TargetURL,
+		HealthPath:     snap.Config.HealthPath,
+		SkipProxyCheck: snap.Config.SkipProxyCheck,
 	}
 
-	if svc.Config.Schedule != nil && svc.Schedule != nil {
+	if snap.Config.Schedule != nil && snap.Schedule != nil {
 		dto.Schedule = &ServiceScheduleDTO{
-			Mode:  svc.Schedule.ModeString(),
-			Days:  svc.Config.Schedule.Days,
-			Start: svc.Config.Schedule.Start,
-			Stop:  svc.Config.Schedule.Stop,
+			Mode:  snap.Schedule.ModeString(),
+			Days:  snap.Config.Schedule.Days,
+			Start: snap.Config.Schedule.Start,
+			Stop:  snap.Config.Schedule.Stop,
 		}
 	}
 
@@ -143,7 +145,7 @@ func extractServiceNameFromPath(path string, suffix string) string {
 // GET /api/services
 func (c *Conslee) HandleListServices(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var out []*ServiceStatusDTO
+	out := make([]*ServiceStatusDTO, 0)
 
 	for _, svc := range c.reg.All() {
 		status, err := c.serviceStatus(ctx, svc)
@@ -151,7 +153,7 @@ func (c *Conslee) HandleListServices(w http.ResponseWriter, r *http.Request) {
 			if errorsIsCtx(err) {
 				return
 			}
-			log.Printf("serviceStatus error for %s: %v", svc.Config.Name, err)
+			log.Printf("serviceStatus error for %s: %v", svc.snapshot().Config.Name, err)
 			continue
 		}
 		out = append(out, status)
@@ -180,7 +182,7 @@ func (c *Conslee) HandleStartService(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "cannot start service", http.StatusInternalServerError)
 		return
 	}
-	svc.LastActivity = time.Now()
+	svc.touch()
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -204,17 +206,14 @@ func (c *Conslee) HandleStopService(w http.ResponseWriter, r *http.Request) {
 	c.stopServiceContainers(ctx, svc)
 
 	if err := c.saveConfig(); err != nil {
-		log.Printf("save config error for %s: %v", svc.Config.Name, err)
+		log.Printf("save config error for %s: %v", svc.snapshot().Config.Name, err)
 	}
 
 	w.WriteHeader(http.StatusNoContent)
 }
 
 func (c *Conslee) stopServiceContainers(ctx context.Context, svc *ServiceState) {
-	names := append([]string(nil), svc.Config.Containers...)
-	if len(names) == 0 && svc.Config.ContainerName != "" {
-		names = []string{svc.Config.ContainerName}
-	}
+	names := containerNames(svc.snapshot().Config)
 	for _, n := range names {
 		if err := c.rt.Stop(ctx, n, 0); err != nil {
 			log.Printf("stop %s error: %v", n, err)
@@ -309,6 +308,7 @@ func (c *Conslee) HandleCreateService(w http.ResponseWriter, r *http.Request) {
 		RawStartupTimeout: req.StartupTimeout,
 		StartupTimeout:    startup,
 		HealthPath:        req.HealthPath,
+		SkipProxyCheck:    req.SkipProxyCheck,
 	}
 
 	if req.Schedule != nil {
@@ -376,7 +376,14 @@ func (c *Conslee) HandleUpdateService(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	desiredMode := svc.Config.Mode
+	// Work on a copy, validate it, and only then apply it under the service
+	// lock. The scheduler and the proxy read the same fields concurrently.
+	snap := svc.snapshot()
+	cfg := snap.Config
+	newTarget := snap.Target
+	touchActivity := false
+
+	desiredMode := cfg.Mode
 	modeChanged := false
 	if req.Mode != nil && *req.Mode != "" {
 		switch *req.Mode {
@@ -390,43 +397,37 @@ func (c *Conslee) HandleUpdateService(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// HOST
+	hostChanged := false
+	newHost := cfg.Host
 	if req.Host != nil {
-		newHost := strings.TrimSpace(*req.Host)
+		newHost = strings.TrimSpace(*req.Host)
 		if desiredMode != "schedule_only" && newHost == "" {
 			http.Error(w, "host is required unless mode is schedule_only", http.StatusBadRequest)
 			return
 		}
-		if newHost != svc.Config.Host {
+		if newHost != cfg.Host {
 			if newHost != "" {
 				if other, ok := c.reg.GetByHost(newHost); ok && other != svc {
 					http.Error(w, "host already used", http.StatusConflict)
 					return
 				}
 			}
-			c.reg.UpdateHost(svc, newHost)
+			hostChanged = true
 		}
 	}
 
+	// ENABLED
 	if req.Enabled != nil {
-		previouslyDisabled := svc.Config.Disabled
-		svc.Config.Disabled = !*req.Enabled
-		if !svc.Config.Disabled && previouslyDisabled {
-			svc.LastActivity = time.Now()
+		previouslyDisabled := cfg.Disabled
+		cfg.Disabled = !*req.Enabled
+		if !cfg.Disabled && previouslyDisabled {
+			touchActivity = true
 		}
 	}
 
 	if modeChanged {
-		svc.Config.Mode = desiredMode
-		if svc.Schedule != nil {
-			switch desiredMode {
-			case "schedule_only":
-				svc.Schedule.Mode = ModeScheduleOnly
-			case "both":
-				svc.Schedule.Mode = ModeBoth
-			default:
-				svc.Schedule.Mode = ModeOnDemand
-			}
-		}
+		// The parsed schedule is rebuilt from cfg.Mode when applied below.
+		cfg.Mode = desiredMode
 	}
 
 	// IDLE TIMEOUT
@@ -436,16 +437,16 @@ func (c *Conslee) HandleUpdateService(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid idleTimeout", http.StatusBadRequest)
 			return
 		}
-		svc.Config.IdleTimeout = d
-		svc.Config.RawIdleTimeout = *req.IdleTimeout
+		cfg.IdleTimeout = d
+		cfg.RawIdleTimeout = *req.IdleTimeout
 	}
 
 	// SCHEDULE
 	if req.Schedule != nil {
-		if svc.Config.Schedule == nil {
-			svc.Config.Schedule = &config.ScheduleConfig{}
+		if cfg.Schedule == nil {
+			cfg.Schedule = &config.ScheduleConfig{}
 		}
-		sc := svc.Config.Schedule
+		sc := *cfg.Schedule // copy: the snapshot must stay consistent until we apply
 
 		if req.Schedule.Days != nil {
 			sc.Days = *req.Schedule.Days
@@ -456,15 +457,14 @@ func (c *Conslee) HandleUpdateService(w http.ResponseWriter, r *http.Request) {
 		if req.Schedule.Stop != nil {
 			sc.Stop = *req.Schedule.Stop
 		}
-
-		svc.Schedule = ParseSchedule(sc, svc.Config.Mode)
+		cfg.Schedule = &sc
 	}
 
 	// CONTAINERS
 	if req.Containers != nil {
 		newContainers := *req.Containers
 
-		if svcName, containerName := c.reg.FindContainerConflict(newContainers, svc.Config.Name); svcName != "" {
+		if svcName, containerName := c.reg.FindContainerConflict(newContainers, cfg.Name); svcName != "" {
 			http.Error(
 				w,
 				fmt.Sprintf("container %q already used by service %q", containerName, svcName),
@@ -473,23 +473,38 @@ func (c *Conslee) HandleUpdateService(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		svc.Config.Containers = newContainers
+		cfg.Containers = newContainers
 	}
 
 	// TARGET URL
-	if req.TargetURL != nil && *req.TargetURL != "" {
-		u, err := url.Parse(*req.TargetURL)
-		if err != nil {
-			http.Error(w, "invalid targetUrl", http.StatusBadRequest)
-			return
+	if req.TargetURL != nil {
+		newTargetURL := strings.TrimSpace(*req.TargetURL)
+		if newTargetURL == "" {
+			if desiredMode != "schedule_only" {
+				http.Error(w, "targetUrl is required unless mode is schedule_only", http.StatusBadRequest)
+				return
+			}
+			cfg.TargetURL = ""
+			newTarget = nil
+		} else {
+			u, err := url.Parse(newTargetURL)
+			if err != nil {
+				http.Error(w, "invalid targetUrl", http.StatusBadRequest)
+				return
+			}
+			cfg.TargetURL = newTargetURL
+			newTarget = u
 		}
-		svc.Config.TargetURL = *req.TargetURL
-		svc.Target = u
 	}
 
 	// HEALTH PATH
 	if req.HealthPath != nil {
-		svc.Config.HealthPath = *req.HealthPath
+		cfg.HealthPath = *req.HealthPath
+	}
+
+	// SKIP PROXY CHECK
+	if req.SkipProxyCheck != nil {
+		cfg.SkipProxyCheck = *req.SkipProxyCheck
 	}
 
 	// STARTUP TIMEOUT
@@ -499,12 +514,28 @@ func (c *Conslee) HandleUpdateService(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid startupTimeout", http.StatusBadRequest)
 			return
 		}
-		svc.Config.StartupTimeout = d
-		svc.Config.RawStartupTimeout = *req.StartupTimeout
+		cfg.StartupTimeout = d
+		cfg.RawStartupTimeout = *req.StartupTimeout
+	}
+
+	cfg.Host = newHost
+
+	// Apply atomically.
+	svc.update(func(st *ServiceState) {
+		st.Config = cfg
+		st.Target = newTarget
+		st.Schedule = ParseSchedule(cfg.Schedule, cfg.Mode)
+		if touchActivity {
+			st.LastActivity = time.Now()
+		}
+	})
+
+	if hostChanged {
+		c.reg.UpdateHost(svc, newHost)
 	}
 
 	if err := c.saveConfig(); err != nil {
-		log.Printf("save config error for %s: %v", svc.Config.Name, err)
+		log.Printf("save config error for %s: %v", cfg.Name, err)
 	}
 
 	w.WriteHeader(http.StatusNoContent)
@@ -522,6 +553,8 @@ func (c *Conslee) HandleGetSystem(w http.ResponseWriter, r *http.Request) {
 	dto := &SystemStatusDTO{
 		ListenAddr:         c.cfg.Server.ListenAddr,
 		IdleReaperInterval: c.cfg.IdleReaper.Interval.String(),
+		TimeZone:           time.Local.String(),
+		Now:                time.Now().Format(time.RFC3339),
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -550,13 +583,20 @@ func (c *Conslee) HandleProbe(w http.ResponseWriter, r *http.Request) {
 
 // Probe functions
 
+// Probe statuses:
+//
+//	healthy   – the request went through Conslee and reached the application
+//	gated     – the request was answered by an authentication layer in front of
+//	            Conslee (redirect to an identity provider, or 401/403)
+//	unhealthy – the request failed or the proxy chain is really broken
+
 func performProbe(ctx context.Context, req *ProbeRequest) *ProbeResponse {
 	client := &http.Client{
 		Timeout: 5 * time.Second,
 	}
 
 	headResult, headErr := doProbeRequest(ctx, client, http.MethodHead, req)
-	if headErr == nil && headResult.Status == "healthy" {
+	if headErr == nil && (headResult.Status == "healthy" || headResult.Status == "gated") {
 		return headResult
 	}
 
@@ -594,21 +634,38 @@ func doProbeRequest(ctx context.Context, client *http.Client, method string, req
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, resp.Body)
 
+	finalURL := ""
+	if resp.Request != nil && resp.Request.URL != nil {
+		finalURL = resp.Request.URL.String()
+	}
+
 	result := &ProbeResponse{
 		StatusCode: resp.StatusCode,
 		Status:     "unhealthy",
+		FinalURL:   finalURL,
 	}
 
-	if resp.Request != nil && resp.Request.URL != nil {
-		result.FinalURL = resp.Request.URL.String()
+	signed := resp.Header.Get(probeSignatureHeader) != ""
+
+	// A forward-auth layer (Authelia, Authentik, oauth2-proxy, ...) in front of
+	// Conslee answers the probe itself, so Conslee never sees the request. Tell
+	// that apart from a genuinely broken proxy chain: an SSO gate either bounces
+	// to a different host (the identity provider) or demands credentials.
+	if req.RequireSig && !signed && isRedirectToOtherHost(req.URL, finalURL) {
+		result.Status = "gated"
+		result.Error = fmt.Sprintf("redirected to %s", hostnameOf(finalURL))
+		return result, nil
+	}
+	if !signed && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
+		result.Status = "gated"
+		result.Error = fmt.Sprintf("authentication required (%s)", resp.Status)
+		return result, nil
 	}
 
 	if resp.StatusCode >= 200 && resp.StatusCode < 400 {
-		if req.RequireSig {
-			if resp.Header.Get(probeSignatureHeader) == "" {
-				result.Error = "missing conslee signature"
-				return result, nil
-			}
+		if req.RequireSig && !signed {
+			result.Error = "missing conslee signature"
+			return result, nil
 		}
 		if req.ExpectHost != "" && resp.Request != nil && resp.Request.URL != nil {
 			expectedHost := strings.ToLower(req.ExpectHost)
@@ -627,6 +684,26 @@ func doProbeRequest(ctx context.Context, client *http.Client, method string, req
 	}
 
 	return result, nil
+}
+
+func hostnameOf(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return ""
+	}
+	return u.Hostname()
+}
+
+func isRedirectToOtherHost(requestedURL, finalURL string) bool {
+	if finalURL == "" {
+		return false
+	}
+	reqHost := strings.ToLower(hostnameOf(requestedURL))
+	finalHost := strings.ToLower(hostnameOf(finalURL))
+	if reqHost == "" || finalHost == "" {
+		return false
+	}
+	return reqHost != finalHost
 }
 
 // GET /api/system/check-port
@@ -738,7 +815,7 @@ func (c *Conslee) HandleListContainers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var out []DockerContainerDTO
+	out := make([]DockerContainerDTO, 0)
 	for _, ci := range list {
 		var ports []DockerPortDTO
 		for _, p := range ci.Ports {

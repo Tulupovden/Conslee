@@ -139,6 +139,36 @@ const SystemSettingsModal: React.FC<Props> = ({ system, onClose, onSave }) => {
       <div className="system-panel" onClick={(e) => e.stopPropagation()}>
         <h2>{t("systemSettings.title")}</h2>
 
+        {system.now && (
+          <div className="settings-row">
+            <label>{t("systemSettings.serverTime")}</label>
+            <div className="system-clock">
+              <span className="system-clock-value">
+                {system.now.slice(0, 19).replace("T", " ")}
+              </span>
+              <span className="system-clock-zone">{system.timeZone || "—"}</span>
+            </div>
+            <div className="settings-help">{t("systemSettings.serverTimeHelp")}</div>
+            {(() => {
+              const offsetMinutes = (iso: string) => {
+                const m = iso.match(/([+-])(\d{2}):(\d{2})$/);
+                if (!m) return 0;
+                const sign = m[1] === "-" ? -1 : 1;
+                return sign * (parseInt(m[2], 10) * 60 + parseInt(m[3], 10));
+              };
+              const diffHours = (offsetMinutes(system.now) + new Date().getTimezoneOffset()) / 60;
+              if (Math.abs(diffHours) < 0.5) return null;
+              return (
+                <div className="settings-help system-clock-warning">
+                  {t("systemSettings.serverTimeMismatch", {
+                    hours: diffHours > 0 ? `+${diffHours}` : `${diffHours}`,
+                  })}
+                </div>
+              );
+            })()}
+          </div>
+        )}
+
         <div className="settings-row">
           <label>{t("systemSettings.listenAddr")}</label>
           <input

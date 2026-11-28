@@ -29,13 +29,16 @@ func (r *ServiceRegistry) Add(host string, s *ServiceState) {
 	r.byName[s.Config.Name] = s
 }
 
+// UpdateHost re-points the host→service mapping. The caller must have already
+// written ServiceState.Config.Host under the service lock.
 func (r *ServiceRegistry) UpdateHost(s *ServiceState, newHost string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if s.Config.Host != "" {
-		delete(r.byHost, s.Config.Host)
+	for h, st := range r.byHost {
+		if st == s {
+			delete(r.byHost, h)
+		}
 	}
-	s.Config.Host = newHost
 	if newHost != "" {
 		r.byHost[newHost] = s
 	}
@@ -45,7 +48,11 @@ func (r *ServiceRegistry) DelByName(name string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if s, ok := r.byName[name]; ok {
-		delete(r.byHost, s.Config.Host)
+		for h, st := range r.byHost {
+			if st == s {
+				delete(r.byHost, h)
+			}
+		}
 		delete(r.byName, name)
 	}
 }
@@ -87,17 +94,18 @@ func (r *ServiceRegistry) FindContainerConflict(containers []string, excludeServ
 	}
 
 	for _, svc := range r.All() {
-		if svc.Config.Name == excludeService {
+		snap := svc.snapshot()
+		if snap.Config.Name == excludeService {
 			continue
 		}
-		for _, ex := range svc.Config.Containers {
+		for _, ex := range snap.Config.Containers {
 			if _, ok := set[ex]; ok {
-				return svc.Config.Name, ex
+				return snap.Config.Name, ex
 			}
 		}
-		if svc.Config.ContainerName != "" {
-			if _, ok := set[svc.Config.ContainerName]; ok {
-				return svc.Config.Name, svc.Config.ContainerName
+		if snap.Config.ContainerName != "" {
+			if _, ok := set[snap.Config.ContainerName]; ok {
+				return snap.Config.Name, snap.Config.ContainerName
 			}
 		}
 	}

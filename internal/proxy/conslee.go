@@ -70,7 +70,7 @@ func (c *Conslee) snapshotConfig() *config.Config {
 
 	services := make([]config.ServiceConfig, 0, len(c.reg.All()))
 	for _, svc := range c.reg.All() {
-		services = append(services, svc.Config)
+		services = append(services, svc.snapshot().Config)
 	}
 	cfgCopy.Services = services
 

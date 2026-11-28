@@ -17,6 +17,7 @@ export type ServiceStatus = {
     startupTimeout: string;
     targetUrl: string;
     healthPath: string;
+    skipProxyCheck?: boolean;
     schedule?: ServiceSchedule;
 };
 
@@ -40,6 +41,8 @@ export type DockerContainer = {
 export type SystemStatus = {
     listenAddr: string;
     idleReaperInterval: string;
+    timeZone?: string;
+    now?: string;
 };
 
 export type Tab = "all" | "running" | "scheduled" | "help";

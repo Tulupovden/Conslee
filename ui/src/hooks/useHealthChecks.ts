@@ -3,6 +3,14 @@ import type { ServiceStatus } from "../types";
 
 const PROBE_INTERVAL_MS = 10000;
 
+/**
+ * healthy – the probe went through Conslee and reached the application
+ * gated   – an authentication layer in front of Conslee answered the probe
+ *           (redirect to an IdP or 401/403). Nothing is broken.
+ * skipped – the check is disabled for this service
+ */
+export type HealthState = "healthy" | "gated" | "unhealthy" | "skipped";
+
 type ProbePayload = {
   url: string;
   expectHost?: string;
@@ -11,13 +19,14 @@ type ProbePayload = {
 };
 
 type ProbeResponse = {
-  status: "healthy" | "unhealthy";
+  status: "healthy" | "gated" | "unhealthy";
+  error?: string;
 };
 
 const performServerProbe = async (
   payload: ProbePayload,
   controllers: Set<AbortController>,
-): Promise<"healthy" | "unhealthy"> => {
+): Promise<ProbeResponse> => {
   const controller = new AbortController();
   controllers.add(controller);
 
@@ -32,27 +41,35 @@ const performServerProbe = async (
     });
 
     if (!response.ok) {
-      return "unhealthy";
+      return { status: "unhealthy", error: `HTTP ${response.status}` };
     }
 
     const data = (await response.json()) as ProbeResponse;
-    return data.status === "healthy" ? "healthy" : "unhealthy";
+    if (data.status === "healthy" || data.status === "gated") {
+      return data;
+    }
+    return { status: "unhealthy", error: data.error };
   } catch {
-    return "unhealthy";
+    return { status: "unhealthy" };
   } finally {
     controllers.delete(controller);
   }
 };
 
 /**
- * Custom hook for checking proxy health (nginx/apache -> app)
+ * Custom hook for checking proxy health (nginx/apache -> Conslee -> app)
  */
-export function useProxyHealthCheck(service: ServiceStatus) {
-  const [proxyHealth, setProxyHealth] = useState<"healthy" | "unhealthy" | null>(null);
+export function useProxyHealthCheck(service: ServiceStatus): HealthState | null {
+  const [proxyHealth, setProxyHealth] = useState<HealthState | null>(null);
 
   useEffect(() => {
     if (!service.enabled) {
       setProxyHealth(null);
+      return;
+    }
+
+    if (service.skipProxyCheck) {
+      setProxyHealth("skipped");
       return;
     }
 
@@ -75,26 +92,19 @@ export function useProxyHealthCheck(service: ServiceStatus) {
       : "/";
     const url = `${protocol}//${host}${normalizedPath}`;
     const expectHost = host.toLowerCase();
-    const allowWake = false;
 
     const runProxyCheck = async () => {
-      try {
-        const status = await performServerProbe(
-          {
-            url,
-            expectHost,
-            allowWake,
-            requireSignature: true,
-          },
-          controllers,
-        );
-        if (!cancelled) {
-          setProxyHealth(status);
-        }
-      } catch {
-        if (!cancelled) {
-          setProxyHealth("unhealthy");
-        }
+      const result = await performServerProbe(
+        {
+          url,
+          expectHost,
+          allowWake: false,
+          requireSignature: true,
+        },
+        controllers,
+      );
+      if (!cancelled) {
+        setProxyHealth(result.status);
       }
     };
 
@@ -106,19 +116,25 @@ export function useProxyHealthCheck(service: ServiceStatus) {
       controllers.forEach((controller) => controller.abort());
       window.clearInterval(intervalId);
     };
-  }, [service.enabled, service.host, service.targetUrl, service.healthPath]);
+  }, [
+    service.enabled,
+    service.host,
+    service.targetUrl,
+    service.healthPath,
+    service.skipProxyCheck,
+  ]);
 
   return proxyHealth;
 }
 
 /**
- * Custom hook for checking target health (application -> container)
+ * Custom hook for checking target health (Conslee -> container)
  */
 export function useTargetHealthCheck(
   service: ServiceStatus,
-  proxyHealth: "healthy" | "unhealthy" | null,
-) {
-  const [targetHealth, setTargetHealth] = useState<"healthy" | "unhealthy" | null>(null);
+  proxyHealth: HealthState | null,
+): HealthState | null {
+  const [targetHealth, setTargetHealth] = useState<HealthState | null>(null);
 
   useEffect(() => {
     if (!service.enabled) {
@@ -131,7 +147,9 @@ export function useTargetHealthCheck(
       return;
     }
 
-    if (proxyHealth !== "healthy") {
+    // The target only makes sense to check once the outer chain is known to be
+    // fine — either Conslee is in the chain, or the check is explicitly skipped.
+    if (proxyHealth !== "healthy" && proxyHealth !== "skipped") {
       setTargetHealth(null);
       return;
     }
@@ -170,22 +188,16 @@ export function useTargetHealthCheck(
     }
 
     const runTargetCheck = async () => {
-      try {
-        const status = await performServerProbe(
-          {
-            url: targetToCheck,
-            expectHost,
-            allowWake: true,
-          },
-          controllers,
-        );
-        if (!cancelled) {
-          setTargetHealth(status);
-        }
-      } catch {
-        if (!cancelled) {
-          setTargetHealth("unhealthy");
-        }
+      const result = await performServerProbe(
+        {
+          url: targetToCheck,
+          expectHost,
+          allowWake: true,
+        },
+        controllers,
+      );
+      if (!cancelled) {
+        setTargetHealth(result.status);
       }
     };
 
@@ -208,4 +220,3 @@ export function useTargetHealthCheck(
 
   return targetHealth;
 }
-

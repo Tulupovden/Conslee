@@ -4021,3 +4021,75 @@ select.container-select.opening {
     font-size: 12px;
   }
 }
+
+/* --- Settings apply bar (unsaved changes) --- */
+
+.settings-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  justify-content: flex-end;
+  padding: 14px 0 4px;
+  margin-top: 4px;
+  border-top: 1px solid rgba(148, 163, 184, 0.18);
+}
+
+.settings-dirty {
+  margin-right: auto;
+  font-size: 12px;
+  color: rgba(148, 163, 184, 0.85);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.settings-actions .error-text {
+  color: var(--danger);
+}
+
+.settings-checkbox-label {
+  display: flex !important;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  font-weight: 500;
+}
+
+.settings-checkbox-label input[type="checkbox"] {
+  width: auto;
+  margin: 0;
+  accent-color: var(--accent-strong, #a855f7);
+}
+
+/* Neutral (authentication gate) indicator */
+
+.proxy-warning-icon-neutral {
+  color: #60a5fa;
+}
+
+.proxy-warning-group-neutral .proxy-warning-popover {
+  border-color: rgba(96, 165, 250, 0.35);
+}
+
+/* Scheduler clock in System Settings */
+
+.system-clock {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.system-clock-value {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.system-clock-zone {
+  font-size: 12px;
+  color: rgba(148, 163, 184, 0.85);
+}
+
+.system-clock-warning {
+  color: #f59e0b;
+}

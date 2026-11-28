@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useMemo, useRef } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { ServiceStatus } from "../types";
 import { useI18n } from "../i18n/I18nContext";
 import { isValidHost, isValidURL, isValidGoDuration } from "../utils/validation";
@@ -60,14 +60,17 @@ export type ServiceSettingsPatch = {
   startupTimeout?: string;
   host?: string;
   enabled?: boolean;
+  skipProxyCheck?: boolean;
 };
+
+export type SaveResult = { ok: boolean; error?: string };
 
 type Props = {
   service: ServiceStatus;
   isEditing: boolean;
   onToggleEditing: () => void;
   saving: boolean;
-  onSaveSettings: (svc: ServiceStatus, patch: ServiceSettingsPatch) => void;
+  onSaveSettings: (svc: ServiceStatus, patch: ServiceSettingsPatch) => Promise<SaveResult>;
   onStart: (name: string) => void;
   onStop: (name: string) => void;
   onDelete: (name: string) => void;
@@ -76,6 +79,47 @@ type Props = {
   cardIndex: number;
   columnIndex: number;
   columnCount: number;
+};
+
+/**
+ * Everything the settings panel edits lives here until the user presses
+ * "Apply". Sending each keystroke to the server (the old behaviour) raced with
+ * the 10s polling refresh and silently dropped edits.
+ */
+type Draft = {
+  mode: string;
+  host: string;
+  targetUrl: string;
+  containers: string[];
+  idleTimeout: string;
+  startupTimeout: string;
+  healthPath: string;
+  skipProxyCheck: boolean;
+  days: string[];
+  start: string;
+  stop: string;
+};
+
+const draftFromService = (s: ServiceStatus): Draft => ({
+  mode: s.mode || "on_demand",
+  host: s.host || "",
+  targetUrl: s.targetUrl || "",
+  containers: s.containers ?? [],
+  idleTimeout: s.idleTimeout || "0s",
+  startupTimeout: s.startupTimeout || "30s",
+  healthPath: s.healthPath || "",
+  skipProxyCheck: !!s.skipProxyCheck,
+  days: s.schedule?.days ?? [],
+  start: s.schedule?.start ?? "",
+  stop: s.schedule?.stop ?? "",
+});
+
+const sameDraft = (a: Draft, b: Draft) => JSON.stringify(a) === JSON.stringify(b);
+
+const normalizeHealthPath = (path: string) => {
+  const p = path.trim();
+  if (!p) return "";
+  return p.startsWith("/") ? p : `/${p}`;
 };
 
 const ServiceCard: React.FC<Props> = ({
@@ -95,86 +139,64 @@ const ServiceCard: React.FC<Props> = ({
 }) => {
   const { t } = useI18n();
 
-  const WEEK_DAYS = useMemo(() => 
-    WEEK_DAY_KEYS.map((key) => ({
-      key,
-      label: t(`weekDays.${key}`),
-    })),
-    [t]
+  const WEEK_DAYS = useMemo(
+    () =>
+      WEEK_DAY_KEYS.map((key) => ({
+        key,
+        label: t(`weekDays.${key}`),
+      })),
+    [t],
   );
 
-  const [localContainers, setLocalContainers] = useState<string[]>(
-    service.containers ?? [],
-  );
+  const serverDraft = useMemo(() => draftFromService(service), [service]);
+  const [draft, setDraft] = useState<Draft>(serverDraft);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [validationError, setValidationError] = useState<string | null>(null);
+
+  const dirty = useMemo(() => !sameDraft(draft, serverDraft), [draft, serverDraft]);
+  const dirtyRef = useRef(dirty);
 
   useEffect(() => {
-    setLocalContainers(service.containers ?? []);
-  }, [service.containers, service.name]);
+    dirtyRef.current = dirty;
+  }, [dirty]);
 
-  const availableForSelect = availableContainers.filter(
-    (name) => !localContainers.includes(name),
-  );
+  // Accept server-side changes only while the user has nothing unsaved,
+  // otherwise a background refresh would wipe the edits in progress.
+  const serverSig = useMemo(() => JSON.stringify(serverDraft), [serverDraft]);
+  useEffect(() => {
+    if (!dirtyRef.current) {
+      setDraft(serverDraft);
+    }
+    setValidationError(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [serverSig, service.name]);
 
-  const schedule = service.schedule;
+  useEffect(() => {
+    setSaveError(null);
+  }, [service.name]);
+
+  const patchDraft = (patch: Partial<Draft>) =>
+    setDraft((prev) => ({ ...prev, ...patch }));
+
+  const proxyHealth = useProxyHealthCheck(service);
+  const targetHealth = useTargetHealthCheck(service, proxyHealth);
 
   const [localEnabled, setLocalEnabled] = useState<boolean>(service.enabled);
-
   useEffect(() => {
     setLocalEnabled(service.enabled);
   }, [service.enabled]);
 
-  const [localMode, setLocalMode] = useState(service.mode);
-  const [pendingMode, setPendingMode] = useState<string | null>(null);
-  const [modeHint, setModeHint] = useState<string | null>(null);
-  const [hostHint, setHostHint] = useState<string | null>(null);
-  const [idleTimeoutError, setIdleTimeoutError] = useState<string | null>(null);
-  const [startupTimeoutError, setStartupTimeoutError] = useState<string | null>(null);
-  const proxyHealth = useProxyHealthCheck(service);
-  const targetHealth = useTargetHealthCheck(service, proxyHealth);
-  const targetInputRef = useRef<HTMLInputElement | null>(null);
-  const hostInputRef = useRef<HTMLInputElement | null>(null);
-  const serviceToggleRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    setLocalMode(service.mode);
-    setPendingMode(null);
-    setModeHint(null);
-    setIdleTimeoutError(null);
-    setStartupTimeoutError(null);
-  }, [service.mode, service.idleTimeout, service.startupTimeout]);
-
-
-  useEffect(() => {
-    if (targetInputRef.current) {
-      targetInputRef.current.value = service.targetUrl || "";
-    }
-  }, [service.targetUrl]);
-
-  useEffect(() => {
-    if (hostInputRef.current) {
-      hostInputRef.current.value = service.host || "";
-    }
-    setHostHint(null);
-  }, [service.host]);
+  const schedule = service.schedule;
 
   const isScheduleOnlyActual = service.mode === "schedule_only";
   const isBothActual = service.mode === "both";
   const isScheduleModeActual = isScheduleOnlyActual || isBothActual;
 
-  const isScheduleOnlyEdit = localMode === "schedule_only";
-  const isBothEdit = localMode === "both";
+  const isScheduleOnlyEdit = draft.mode === "schedule_only";
+  const isBothEdit = draft.mode === "both";
   const isScheduleModeEdit = isScheduleOnlyEdit || isBothEdit;
 
-  const [localDays, setLocalDays] = useState<string[]>(
-    () => schedule?.days ?? [],
-  );
-
-  useEffect(() => {
-    setLocalDays(schedule?.days ?? []);
-  }, [schedule?.days, service.mode]);
-
-  const effectiveDays =
-    localDays.length > 0 ? localDays : ALL_WEEK_DAY_KEYS;
+  const effectiveDays = draft.days.length > 0 ? draft.days : ALL_WEEK_DAY_KEYS;
 
   const hasScheduleInfo =
     !!schedule &&
@@ -199,34 +221,49 @@ const ServiceCard: React.FC<Props> = ({
     cardIndex,
     columnIndex,
     itemCount,
-    columnCount
+    columnCount,
   );
-
 
   const serviceDisabled = !localEnabled;
   const hostDisplay = service.host || "—";
   const targetDisplay = service.targetUrl || "—";
+
   const hasProxyIssue = proxyHealth === "unhealthy";
+  const proxyGated = proxyHealth === "gated";
   const hasTargetIssue = !hasProxyIssue && targetHealth === "unhealthy";
+  const targetGated = !hasProxyIssue && !hasTargetIssue && targetHealth === "gated";
+
   const statusBaseClass = service.running ? "status-running" : "status-stopped";
   const statusIssueClass = hasProxyIssue
     ? "status-proxy-error"
     : hasTargetIssue
       ? "status-target-error"
       : "";
+
   const proxyWarningTitle = t("serviceCard.proxyUnhealthyWarning", {
     host: service.host,
   });
   const targetWarningTitle = t("serviceCard.targetUnhealthyWarning", {
     target: targetDisplay,
   });
+  const proxyGatedTitle = t("serviceCard.proxyGatedHint", {
+    host: service.host,
+  });
+  const targetGatedTitle = t("serviceCard.targetGatedHint", {
+    target: targetDisplay,
+  });
+
   const statusTitle = hasProxyIssue
     ? proxyWarningTitle
     : hasTargetIssue
       ? targetWarningTitle
-      : service.running
-        ? t("serviceCard.running")
-        : t("serviceCard.stopped");
+      : proxyGated
+        ? proxyGatedTitle
+        : targetGated
+          ? targetGatedTitle
+          : service.running
+            ? t("serviceCard.running")
+            : t("serviceCard.stopped");
 
   const toggleDay = (key: string) => {
     const current = new Set(effectiveDays);
@@ -240,85 +277,114 @@ const ServiceCard: React.FC<Props> = ({
 
     const newEffective = Array.from(current).sort(
       (a, b) =>
-        ALL_WEEK_DAY_KEYS.indexOf(a as typeof WEEK_DAY_KEYS[number]) - ALL_WEEK_DAY_KEYS.indexOf(b as typeof WEEK_DAY_KEYS[number]),
+        ALL_WEEK_DAY_KEYS.indexOf(a as typeof WEEK_DAY_KEYS[number]) -
+        ALL_WEEK_DAY_KEYS.indexOf(b as typeof WEEK_DAY_KEYS[number]),
     );
 
-    const newStored =
-      newEffective.length === ALL_WEEK_DAY_KEYS.length
-        ? []
-        : newEffective;
+    // Storing all seven days is the same as storing none ("every day").
+    const newStored = newEffective.length === ALL_WEEK_DAY_KEYS.length ? [] : newEffective;
 
-    setLocalDays(newStored);
-
-    onSaveSettings(service, {
-      schedule: {
-        ...(schedule || {}),
-        days: newStored,
-      },
-    });
+    patchDraft({ days: newStored });
   };
 
-  const handleToggleEnabled = () => {
+  const handleToggleEnabled = async () => {
     if (saving) return;
     const next = !localEnabled;
     setLocalEnabled(next);
-    setPendingMode(null);
-    setModeHint(null);
-    setHostHint(null);
-    onSaveSettings(service, { enabled: next });
+    const res = await onSaveSettings(service, { enabled: next });
+    if (!res.ok) {
+      setLocalEnabled(!next);
+      setSaveError(res.error || t("serviceCard.saveFailed"));
+    }
   };
 
-  const applyModeChange = (
-    nextMode: "on_demand" | "schedule_only" | "both"
-  ) => {
-    const currentHost = (hostInputRef.current?.value || "").trim();
-    const currentTarget =
-      (targetInputRef.current?.value || "").trim() ||
-      (service.targetUrl || "").trim();
-  
-    if (nextMode === "schedule_only") {
-      const patch: ServiceSettingsPatch = { mode: nextMode };
-      if (currentHost !== service.host) {
-        patch.host = currentHost;
-      }
-      onSaveSettings(service, patch);
-      setLocalMode(nextMode);
-      setPendingMode(null);
-      setModeHint(null);
-      return;
+  // Difference between the draft and what the server currently has.
+  const buildPatch = (): ServiceSettingsPatch => {
+    const patch: ServiceSettingsPatch = {};
+    if (draft.mode !== serverDraft.mode) patch.mode = draft.mode;
+    if (draft.host !== serverDraft.host) patch.host = draft.host.trim();
+    if (draft.targetUrl !== serverDraft.targetUrl) patch.targetUrl = draft.targetUrl.trim();
+    if (JSON.stringify(draft.containers) !== JSON.stringify(serverDraft.containers)) {
+      patch.containers = draft.containers;
     }
-  
-    if (!currentTarget) {
-      setPendingMode(nextMode);
-      setModeHint(t("createService.errors.targetRequired"));
-      requestAnimationFrame(() => {
-        targetInputRef.current?.focus();
-      });
-      return;
+    if (draft.idleTimeout !== serverDraft.idleTimeout) patch.idleTimeout = draft.idleTimeout.trim();
+    if (draft.startupTimeout !== serverDraft.startupTimeout) {
+      patch.startupTimeout = draft.startupTimeout.trim();
     }
-  
-    if (!isValidURL(currentTarget)) {
-      setPendingMode(nextMode);
-      setModeHint(t("createService.errors.targetInvalid"));
-      requestAnimationFrame(() => {
-        targetInputRef.current?.focus();
-      });
-      return;
+    if (normalizeHealthPath(draft.healthPath) !== serverDraft.healthPath) {
+      patch.healthPath = normalizeHealthPath(draft.healthPath);
     }
-  
-    const patch: ServiceSettingsPatch = {
-      mode: nextMode,
-      targetUrl: currentTarget,
-    };
-    if (currentHost !== service.host) {
-      patch.host = currentHost;
+    if (draft.skipProxyCheck !== serverDraft.skipProxyCheck) {
+      patch.skipProxyCheck = draft.skipProxyCheck;
     }
-  
-    onSaveSettings(service, patch);
-    setLocalMode(nextMode);
-    setPendingMode(null);
-    setModeHint(null);
+    const daysChanged = draft.days.join(",") !== serverDraft.days.join(",");
+    if (daysChanged || draft.start !== serverDraft.start || draft.stop !== serverDraft.stop) {
+      patch.schedule = { days: draft.days, start: draft.start.trim(), stop: draft.stop.trim() };
+    }
+    return patch;
   };
+
+  const validate = (): string | null => {
+    const host = draft.host.trim();
+    const target = draft.targetUrl.trim();
+
+    if (draft.mode !== "schedule_only") {
+      if (!host) return t("createService.errors.hostRequired");
+      if (!isValidHost(host)) return t("createService.errors.hostInvalid");
+      if (!target) return t("createService.errors.targetRequired");
+      if (!isValidURL(target)) return t("createService.errors.targetInvalid");
+    } else {
+      if (host && !isValidHost(host)) return t("createService.errors.hostInvalid");
+      if (target && !isValidURL(target)) return t("createService.errors.targetInvalid");
+    }
+    if (!isValidGoDuration(draft.idleTimeout)) {
+      return t("createService.errors.idleTimeoutInvalid");
+    }
+    if (!isValidGoDuration(draft.startupTimeout)) {
+      return t("createService.errors.startupTimeoutInvalid");
+    }
+    return null;
+  };
+
+  const handleApply = async () => {
+    const err = validate();
+    if (err) {
+      setValidationError(err);
+      setSaveError(null);
+      return;
+    }
+    setValidationError(null);
+
+    const patch = buildPatch();
+    if (Object.keys(patch).length === 0) {
+      return;
+    }
+
+    const res = await onSaveSettings(service, patch);
+    if (!res.ok) {
+      setSaveError(res.error || t("serviceCard.saveFailed"));
+    } else {
+      setSaveError(null);
+    }
+  };
+
+  const handleDiscard = () => {
+    setDraft(serverDraft);
+    setValidationError(null);
+    setSaveError(null);
+  };
+
+  const fieldError = (value: string, kind: "host" | "url" | "duration") => {
+    const v = value.trim();
+    if (!v) return null;
+    if (kind === "host") return isValidHost(v) ? null : t("createService.errors.hostInvalid");
+    if (kind === "url") return isValidURL(v) ? null : t("createService.errors.targetInvalid");
+    return isValidGoDuration(v) ? null : t("createService.errors.idleTimeoutInvalid");
+  };
+
+  const availableForSelect = availableContainers.filter(
+    (name) => !draft.containers.includes(name),
+  );
 
   return (
     <article
@@ -360,10 +426,24 @@ const ServiceCard: React.FC<Props> = ({
                 <span className="proxy-warning-popover">{targetWarningTitle}</span>
               </span>
             )}
+            {(proxyGated || targetGated) && (
+              <span className="proxy-warning-group proxy-warning-group-neutral" role="presentation">
+                <span
+                  className="proxy-warning-icon proxy-warning-icon-neutral"
+                  role="img"
+                  aria-label={t("serviceCard.gated")}
+                >
+                  🔒
+                </span>
+                <span className="proxy-warning-popover">
+                  {proxyGated ? proxyGatedTitle : targetGatedTitle}
+                </span>
+              </span>
+            )}
           </div>
         </div>
         <div className="card-header-actions">
-          <div 
+          <div
             className={`mode-badge mode-badge-compact ${serviceDisabled ? "mode-badge-disabled" : ""}`}
           >
             {service.mode === "on_demand" && t("serviceCard.modeOnDemand")}
@@ -373,7 +453,6 @@ const ServiceCard: React.FC<Props> = ({
           <div
             className={`service-toggle ${serviceDisabled ? "service-toggle-disabled" : "service-toggle-enabled"}`}
             title={t("serviceCard.toggleHelp")}
-            ref={serviceToggleRef}
           >
             <button
               type="button"
@@ -434,14 +513,13 @@ const ServiceCard: React.FC<Props> = ({
                 {(() => {
                   const start = schedule.start || "";
                   const stop = schedule.stop || "";
-                  const allDays = effectiveDays.length === ALL_WEEK_DAY_KEYS.length;
 
                   if (!start && !stop) {
-                    return allDays ? t("serviceCard.roundTheClock") : t("serviceCard.roundTheClock");
+                    return t("serviceCard.roundTheClock");
                   }
 
                   if (start && stop && start === stop) {
-                    return allDays ? t("serviceCard.roundTheClock") : t("serviceCard.roundTheClock");
+                    return t("serviceCard.roundTheClock");
                   }
 
                   if (start && stop) {
@@ -450,7 +528,6 @@ const ServiceCard: React.FC<Props> = ({
                   if (start && !stop) {
                     return `${start} — 00:00`;
                   }
-                  // !start && stop
                   return `${t("serviceCard.until")} ${stop}`;
                 })()}
               </span>
@@ -463,9 +540,7 @@ const ServiceCard: React.FC<Props> = ({
             <ActivityIcon />
           </span>
           <span className="label">{t("serviceCard.lastActivity")}</span>
-          <span className="value">
-            {formatLastActivity(service.lastActivity)}
-          </span>
+          <span className="value">{formatLastActivity(service.lastActivity)}</span>
         </div>
       </div>
 
@@ -477,173 +552,61 @@ const ServiceCard: React.FC<Props> = ({
         <button
           className={service.running ? "btn btn-secondary" : "btn btn-primary"}
           disabled={saving}
-          onClick={() =>
-            service.running
-              ? onStop(service.name)
-              : onStart(service.name)
-          }
+          onClick={() => (service.running ? onStop(service.name) : onStart(service.name))}
         >
           {service.running ? t("serviceCard.sleep") : t("serviceCard.wake")}
         </button>
       </div>
 
       <div
-        className={`settings-panel ${isEditing ? "settings-panel-open" : "settings-panel-closed"
-          }`}
+        className={`settings-panel ${isEditing ? "settings-panel-open" : "settings-panel-closed"}`}
       >
         <div className="settings-inner">
-
           <div className="settings-section">
-            <div className="settings-section-title">{t("serviceCard.sections.modeAndAccess")}</div>
+            <div className="settings-section-title">
+              {t("serviceCard.sections.modeAndAccess")}
+            </div>
 
             <div className="settings-row">
               <label>{t("createService.mode")}</label>
               <CustomDropdown
-                value={localMode}
+                value={draft.mode}
                 options={[
                   { value: "on_demand", label: t("createService.modeOnDemand") },
                   { value: "schedule_only", label: t("createService.modeScheduleOnly") },
                   { value: "both", label: t("createService.modeBoth") },
                 ]}
-                onChange={(value) => {
-                  const nextMode = value as "on_demand" | "schedule_only" | "both";
-                  const requiresHost = nextMode !== "schedule_only";
-                  const currentHost = (hostInputRef.current?.value || "").trim();
-
-                  const ensureHostValid = () => {
-                    if (requiresHost && !currentHost) {
-                      setHostHint(t("createService.errors.hostRequired"));
-                      setPendingMode(nextMode);
-                      setModeHint(null);
-                      requestAnimationFrame(() => {
-                        hostInputRef.current?.focus();
-                      });
-                      return false;
-                    }
-                    if (currentHost && !isValidHost(currentHost)) {
-                      setHostHint(t("createService.errors.hostInvalid"));
-                      setPendingMode(nextMode);
-                      setModeHint(null);
-                      requestAnimationFrame(() => {
-                        hostInputRef.current?.focus();
-                      });
-                      return false;
-                    }
-                    setHostHint(null);
-                    return true;
-                  };
-
-                  if (!ensureHostValid()) {
-                    return;
-                  }
-
-                  setLocalMode(nextMode);
-
-                  if (!ensureHostValid()) {
-                    return;
-                  }
-                  
-                  applyModeChange(nextMode);
-
-                  const currentTarget =
-                    (targetInputRef.current?.value || "").trim() ||
-                    (service.targetUrl || "").trim();
-
-                  if (currentTarget) {
-                    if (!isValidURL(currentTarget)) {
-                      setPendingMode(nextMode);
-                      setModeHint(t("createService.errors.targetInvalid"));
-                      requestAnimationFrame(() => {
-                        targetInputRef.current?.focus();
-                      });
-                      return;
-                    }
-
-                    const patch: ServiceSettingsPatch = {
-                      mode: nextMode,
-                      targetUrl: currentTarget,
-                    };
-                    if (currentHost !== service.host) {
-                      patch.host = currentHost;
-                    }
-
-                    onSaveSettings(service, patch);
-                    setPendingMode(null);
-                    setModeHint(null);
-                    return;
-                  }
-
-                  setPendingMode(nextMode);
-                  setModeHint(t("createService.errors.targetRequired"));
-                  requestAnimationFrame(() => {
-                    targetInputRef.current?.focus();
-                  });
-                }}
+                onChange={(value) => patchDraft({ mode: value })}
                 disabled={saving}
               />
             </div>
-            {modeHint && (
-              <div className="settings-help error-text">{modeHint}</div>
-            )}
 
             <div className="settings-row">
               <label>{t("createService.host")}</label>
               <input
                 type="text"
-                defaultValue={service.host}
-                ref={hostInputRef}
-                onBlur={(e) => {
-                  const v = e.target.value.trim();
-                
-                  if (!v) {
-                    if (localMode === "schedule_only") {
-                      setHostHint(null);
-                      if (service.host !== "") {
-                        onSaveSettings(service, { host: "" });
-                      }
-                    } else {
-                      setHostHint(t("createService.errors.hostRequired"));
-                      return;
-                    }
-                  } else {
-                    if (!isValidHost(v)) {
-                      setHostHint(t("createService.errors.hostInvalid"));
-                      return;
-                    }
-                
-                    if (v !== service.host) {
-                      onSaveSettings(service, { host: v });
-                    }
-                    setHostHint(null);
-                  }
-
-                  if (pendingMode) {
-                    applyModeChange(
-                      pendingMode as "on_demand" | "schedule_only" | "both"
-                    );
-                  }
-                }}
+                value={draft.host}
+                onChange={(e) => patchDraft({ host: e.target.value })}
                 disabled={saving}
+                placeholder={isScheduleOnlyEdit ? t("serviceCard.hostOptional") : ""}
               />
-              {hostHint ? (
-                <div className="settings-help error-text">{hostHint}</div>
+              {fieldError(draft.host, "host") ? (
+                <div className="settings-help error-text">{fieldError(draft.host, "host")}</div>
               ) : null}
             </div>
 
             <div className="settings-row">
               <label>{t("serviceCard.containers")}</label>
               <div className="containers-chips-edit">
-                {localContainers.map((name) => (
+                {draft.containers.map((name) => (
                   <span key={name} className="container-chip-selected">
                     <span className="container-chip-label">{name}</span>
                     <button
                       type="button"
                       className="container-chip-remove"
-                      onClick={() => {
-                        const next = localContainers.filter((c) => c !== name);
-                        setLocalContainers(next);
-                        onSaveSettings(service, { containers: next });
-                      }}
+                      onClick={() =>
+                        patchDraft({ containers: draft.containers.filter((c) => c !== name) })
+                      }
                       disabled={saving}
                     >
                       ×
@@ -653,152 +616,59 @@ const ServiceCard: React.FC<Props> = ({
 
                 <CustomDropdown
                   value=""
-                  options={availableForSelect.map((name) => ({
-                    value: name,
-                    label: name,
-                  }))}
+                  options={availableForSelect.map((name) => ({ value: name, label: name }))}
                   onChange={(value) => {
                     if (!value) return;
-                    const next = [...localContainers, value];
-                    setLocalContainers(next);
-                    onSaveSettings(service, { containers: next });
+                    patchDraft({ containers: [...draft.containers, value] });
                   }}
-                  placeholder={availableForSelect.length
-                    ? t("serviceCard.addContainer")
-                    : t("serviceCard.noContainersAvailable")}
+                  placeholder={
+                    availableForSelect.length
+                      ? t("serviceCard.addContainer")
+                      : t("serviceCard.noContainersAvailable")
+                  }
                   disabled={saving || availableForSelect.length === 0}
                 />
               </div>
-              <div className="settings-help">
-                {t("serviceCard.containerHelp")}
-              </div>
+              <div className="settings-help">{t("serviceCard.containerHelp")}</div>
             </div>
 
             <div className="settings-row">
               <label>{t("createService.targetUrl")}</label>
               <input
                 type="text"
-                defaultValue={service.targetUrl}
-                ref={targetInputRef}
-                onBlur={(e) => {
-                  const v = e.target.value.trim();
-
-                  if (!v) {
-                    if (pendingMode) {
-                      const requiresHost = pendingMode !== "schedule_only";
-                      const currentHost = (hostInputRef.current?.value || "").trim();
-
-                      if (requiresHost && !currentHost) {
-                        setModeHint(t("createService.errors.hostRequired"));
-                        requestAnimationFrame(() => {
-                          hostInputRef.current?.focus();
-                        });
-                      } else if (currentHost && !isValidHost(currentHost)) {
-                        setModeHint(t("createService.errors.hostInvalid"));
-                        requestAnimationFrame(() => {
-                          hostInputRef.current?.focus();
-                        });
-                      } else {
-                        setModeHint(t("createService.errors.targetRequired"));
-                      }
-                    } else {
-                      if (localMode === "schedule_only") {
-                        onSaveSettings(service, { targetUrl: "" });
-                      }
-                      setModeHint(localMode === "schedule_only" ? null : t("createService.errors.targetRequired"));
-                    }
-                    return;
-                  }
-
-                  if (!isValidURL(v)) {
-                    setModeHint(t("createService.errors.targetInvalid"));
-                    return;
-                  }
-
-                  if (pendingMode) {
-                    const requiresHost = pendingMode !== "schedule_only";
-                    const currentHost = (hostInputRef.current?.value || "").trim();
-
-                    if (requiresHost && !currentHost) {
-                      setModeHint(t("createService.errors.hostRequired"));
-                      requestAnimationFrame(() => {
-                        hostInputRef.current?.focus();
-                      });
-                      return;
-                    }
-
-                    if (currentHost && !isValidHost(currentHost)) {
-                      setModeHint(t("createService.errors.hostInvalid"));
-                      requestAnimationFrame(() => {
-                        hostInputRef.current?.focus();
-                      });
-                      return;
-                    }
-
-                    const patch: ServiceSettingsPatch = {
-                      mode: pendingMode,
-                      targetUrl: v,
-                    };
-
-                    if (currentHost !== service.host) {
-                      patch.host = currentHost;
-                    }
-
-                    onSaveSettings(service, patch);
-                    setPendingMode(null);
-                    setModeHint(null);
-                    return;
-                  }
-
-                  onSaveSettings(service, { targetUrl: v });
-                  setModeHint(null);
-                }}
+                value={draft.targetUrl}
+                onChange={(e) => patchDraft({ targetUrl: e.target.value })}
                 disabled={saving}
+                placeholder={isScheduleOnlyEdit ? t("serviceCard.targetOptional") : ""}
               />
-              <div className="settings-help">
-                {t("serviceCard.targetUrlHelp")}
-                <code> http://127.0.0.1:9980</code>.
-              </div>
+              {fieldError(draft.targetUrl, "url") ? (
+                <div className="settings-help error-text">{fieldError(draft.targetUrl, "url")}</div>
+              ) : (
+                <div className="settings-help">
+                  {t("serviceCard.targetUrlHelp")}
+                  <code> http://127.0.0.1:9980</code>.
+                </div>
+              )}
             </div>
           </div>
 
           <div className="settings-section">
             <div className="settings-section-title">{t("serviceCard.sections.timeouts")}</div>
 
-
             {showIdleField && (
               <div className="settings-row">
                 <label>{t("serviceCard.idleTimeoutLabel")}</label>
                 <input
                   type="text"
-                  defaultValue={service.idleTimeout}
-                  onChange={(e) => {
-                    const value = e.target.value.trim();
-                    if (value && !isValidGoDuration(value)) {
-                      setIdleTimeoutError(t("createService.errors.idleTimeoutInvalid"));
-                    } else {
-                      setIdleTimeoutError(null);
-                    }
-                  }}
-                  onBlur={(e) => {
-                    const value = e.target.value.trim();
-                    if (value) {
-                      if (isValidGoDuration(value)) {
-                        onSaveSettings(service, { idleTimeout: value });
-                        setIdleTimeoutError(null);
-                      } else {
-                        setIdleTimeoutError(t("createService.errors.idleTimeoutInvalid"));
-                      }
-                    } else {
-                      setIdleTimeoutError(null);
-                    }
-                  }}
+                  value={draft.idleTimeout}
+                  onChange={(e) => patchDraft({ idleTimeout: e.target.value })}
                   disabled={saving}
                 />
-                {idleTimeoutError && (
-                  <div className="settings-help error-text">{idleTimeoutError}</div>
-                )}
-                {!idleTimeoutError && (
+                {fieldError(draft.idleTimeout, "duration") ? (
+                  <div className="settings-help error-text">
+                    {t("createService.errors.idleTimeoutInvalid")}
+                  </div>
+                ) : (
                   <div className="settings-help">
                     {t("serviceCard.idleTimeoutHelp")}
                     <code> 1m</code>, <code>30s</code>, <code>1h30m</code>.
@@ -811,34 +681,15 @@ const ServiceCard: React.FC<Props> = ({
               <label>{t("serviceCard.startupTimeoutLabel")}</label>
               <input
                 type="text"
-                defaultValue={service.startupTimeout}
-                onChange={(e) => {
-                  const value = e.target.value.trim();
-                  if (value && !isValidGoDuration(value)) {
-                    setStartupTimeoutError(t("createService.errors.startupTimeoutInvalid"));
-                  } else {
-                    setStartupTimeoutError(null);
-                  }
-                }}
-                onBlur={(e) => {
-                  const v = e.target.value.trim();
-                  if (v) {
-                    if (isValidGoDuration(v)) {
-                      onSaveSettings(service, { startupTimeout: v });
-                      setStartupTimeoutError(null);
-                    } else {
-                      setStartupTimeoutError(t("createService.errors.startupTimeoutInvalid"));
-                    }
-                  } else {
-                    setStartupTimeoutError(null);
-                  }
-                }}
+                value={draft.startupTimeout}
+                onChange={(e) => patchDraft({ startupTimeout: e.target.value })}
                 disabled={saving}
               />
-              {startupTimeoutError && (
-                <div className="settings-help error-text">{startupTimeoutError}</div>
-              )}
-              {!startupTimeoutError && (
+              {fieldError(draft.startupTimeout, "duration") ? (
+                <div className="settings-help error-text">
+                  {t("createService.errors.startupTimeoutInvalid")}
+                </div>
+              ) : (
                 <div className="settings-help">
                   {t("serviceCard.startupTimeoutHelp")}
                   <code> 30s</code>, <code>2m</code>, <code>1m30s</code>.
@@ -849,9 +700,7 @@ const ServiceCard: React.FC<Props> = ({
 
           {isScheduleModeEdit && (
             <div className="settings-section">
-              <div className="settings-section-title">
-                {t("serviceCard.sections.schedule")}
-              </div>
+              <div className="settings-section-title">{t("serviceCard.sections.schedule")}</div>
 
               <div className="settings-row">
                 <label>{t("createService.weekdays")}</label>
@@ -862,10 +711,7 @@ const ServiceCard: React.FC<Props> = ({
                       <button
                         type="button"
                         key={d.key}
-                        className={
-                          "weekday-chip" +
-                          (active ? " weekday-chip-active" : "")
-                        }
+                        className={"weekday-chip" + (active ? " weekday-chip-active" : "")}
                         onClick={() => toggleDay(d.key)}
                         disabled={saving}
                       >
@@ -875,9 +721,7 @@ const ServiceCard: React.FC<Props> = ({
                     );
                   })}
                 </div>
-                <div className="settings-help">
-                  {t("serviceCard.weekdaysHelp")}
-                </div>
+                <div className="settings-help">{t("serviceCard.weekdaysHelp")}</div>
               </div>
 
               <div className="settings-row">
@@ -886,66 +730,85 @@ const ServiceCard: React.FC<Props> = ({
                   <input
                     type="time"
                     step={60 * 5}
-                    defaultValue={service.schedule?.start || ""}
-                    onBlur={(e) =>
-                      onSaveSettings(service, {
-                        schedule: {
-                          ...(schedule || {}),
-                          start: e.target.value.trim(),
-                        },
-                      })
-                    }
+                    value={draft.start}
+                    onChange={(e) => patchDraft({ start: e.target.value })}
                     disabled={saving}
                   />
                   <span>—</span>
                   <input
                     type="time"
                     step={60 * 5}
-                    defaultValue={service.schedule?.stop || ""}
-                    onBlur={(e) =>
-                      onSaveSettings(service, {
-                        schedule: {
-                          ...(schedule || {}),
-                          stop: e.target.value.trim(),
-                        },
-                      })
-                    }
+                    value={draft.stop}
+                    onChange={(e) => patchDraft({ stop: e.target.value })}
                     disabled={saving}
                   />
                 </div>
-                <div className="settings-help">
-                  {t("serviceCard.timeWindowHelp")}
-                </div>
+                <div className="settings-help">{t("serviceCard.timeWindowHelp")}</div>
               </div>
             </div>
           )}
 
           {/* Health check */}
           <div className="settings-section">
-            <div className="settings-section-title">{t("serviceCard.sections.healthCheck")}</div>
+            <div className="settings-section-title">
+              {t("serviceCard.sections.healthCheck")}
+            </div>
 
             <div className="settings-row">
               <label>{t("serviceCard.healthPathLabel")}</label>
               <input
                 type="text"
-                defaultValue={service.healthPath || ""}
-                onBlur={(e) => {
-                  onSaveSettings(service, { healthPath: e.target.value.trim() });
-                }}
+                value={draft.healthPath}
+                onChange={(e) => patchDraft({ healthPath: e.target.value })}
                 disabled={saving}
               />
               <div className="settings-help">
                 {t("serviceCard.healthPathHelp")}
-                <code> /</code> {t("serviceCard.healthPathHelp2")} <code>/health</code>. {t("serviceCard.healthPathHelp3")}
+                <code> /</code> {t("serviceCard.healthPathHelp2")} <code>/health</code>.{" "}
+                {t("serviceCard.healthPathHelp3")}
               </div>
+            </div>
+
+            <div className="settings-row">
+              <label className="settings-checkbox-label">
+                <input
+                  type="checkbox"
+                  checked={draft.skipProxyCheck}
+                  onChange={(e) => patchDraft({ skipProxyCheck: e.target.checked })}
+                  disabled={saving}
+                />
+                <span>{t("serviceCard.skipProxyCheckLabel")}</span>
+              </label>
+              <div className="settings-help">{t("serviceCard.skipProxyCheckHelp")}</div>
             </div>
           </div>
 
-          <div className="settings-row settings-row-danger">
+          <div className="settings-actions">
+            <span className="settings-dirty">
+              {validationError || saveError
+                ? <span className="error-text">{validationError || saveError}</span>
+                : dirty
+                  ? t("serviceCard.unsavedChanges")
+                  : ""}
+            </span>
             <button
-              className="btn btn-danger"
-              onClick={() => onDelete(service.name)}
+              className="btn btn-ghost"
+              onClick={handleDiscard}
+              disabled={!dirty || saving}
             >
+              {t("serviceCard.discard")}
+            </button>
+            <button
+              className="btn btn-primary"
+              onClick={handleApply}
+              disabled={!dirty || saving}
+            >
+              {saving ? t("serviceCard.saving") : t("serviceCard.apply")}
+            </button>
+          </div>
+
+          <div className="settings-row settings-row-danger">
+            <button className="btn btn-danger" onClick={() => onDelete(service.name)}>
               {t("serviceCard.deleteService")}
             </button>
           </div>

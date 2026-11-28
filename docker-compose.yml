@@ -6,7 +6,8 @@ services:
     restart: unless-stopped
     environment:
       - DOCKER_HOST=unix:///var/run/docker.sock
-      - TZ=Europe/Moscow
+      # optional: pin the container clock, otherwise it follows the host
+#      - TZ=Europe/Berlin
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       # config directory will be created automatically if missing on first run
