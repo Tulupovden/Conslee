@@ -111,7 +111,8 @@
     "skipProxyCheckLabel": "Не проверять внешний reverse-proxy",
     "skipProxyCheckHelp": "Включи, если перед Conslee стоит forward-auth/SSO прокси и отвечает на пробу сам, либо сервис вообще недоступен из Conslee.",
     "hostOptional": "необязательно для режима по расписанию",
-    "targetOptional": "необязательно для режима по расписанию"
+    "targetOptional": "необязательно для режима по расписанию",
+    "gatedDocsHint": "Нажми на замок, чтобы открыть документацию."
   },
   "serviceList": {
     "empty": "Нет сервисов в этой вкладке"

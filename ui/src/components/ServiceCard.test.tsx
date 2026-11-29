@@ -223,5 +223,10 @@ describe("ServiceCard settings", () => {
       expect(container.querySelector(".proxy-warning-icon-neutral")).not.toBeNull();
     });
     expect(container.querySelector(".status-proxy-error")).toBeNull();
+
+    const docs = container.querySelector("a.proxy-warning-icon") as HTMLAnchorElement | null;
+    expect(docs).not.toBeNull();
+    expect(docs?.href).toContain("#services-behind-an-authentication-proxy");
+    expect(container.querySelector(".proxy-warning-doc-hint")).not.toBeNull();
   });
 });

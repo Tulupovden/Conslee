@@ -47,6 +47,11 @@ const ActivityIcon = () => (
   </svg>
 );
 
+// An authentication gate in front of Conslee is the one health-check state that
+// needs an explanation, and the README section is what explains it (issue #8).
+const AUTH_GATE_DOCS_URL =
+  "https://github.com/Tulupovden/Conslee#services-behind-an-authentication-proxy";
+
 const WEEK_DAY_KEYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
 const ALL_WEEK_DAY_KEYS = WEEK_DAY_KEYS.slice();
 
@@ -428,15 +433,22 @@ const ServiceCard: React.FC<Props> = ({
             )}
             {(proxyGated || targetGated) && (
               <span className="proxy-warning-group proxy-warning-group-neutral" role="presentation">
-                <span
+                {/* the icon doubles as a link into the documentation: the popover
+                    itself cannot be clicked, it disappears as soon as the pointer
+                    leaves the group */}
+                <a
                   className="proxy-warning-icon proxy-warning-icon-neutral"
+                  href={AUTH_GATE_DOCS_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
                   role="img"
                   aria-label={t("serviceCard.gated")}
                 >
                   🔒
-                </span>
+                </a>
                 <span className="proxy-warning-popover">
                   {proxyGated ? proxyGatedTitle : targetGatedTitle}
+                  <span className="proxy-warning-doc-hint">{t("serviceCard.gatedDocsHint")}</span>
                 </span>
               </span>
             )}

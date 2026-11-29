@@ -4093,3 +4093,17 @@ select.container-select.opening {
 .system-clock-warning {
   color: #f59e0b;
 }
+
+/* Authentication-gate indicator: the lock is a link into the documentation */
+
+a.proxy-warning-icon {
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.proxy-warning-doc-hint {
+  display: block;
+  margin-top: 6px;
+  font-size: 11px;
+  color: rgba(148, 163, 184, 0.9);
+}

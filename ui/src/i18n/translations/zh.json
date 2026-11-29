@@ -111,7 +111,8 @@
     "skipProxyCheckLabel": "Skip reverse-proxy health check",
     "skipProxyCheckHelp": "Enable this when a forward-auth / SSO proxy sits in front of Conslee and answers the probe itself, or when the service is not reachable from Conslee at all.",
     "hostOptional": "optional for schedule only",
-    "targetOptional": "optional for schedule only"
+    "targetOptional": "optional for schedule only",
+    "gatedDocsHint": "Click the lock to open the documentation."
   },
   "serviceList": {
     "empty": "此标签页中没有服务"
