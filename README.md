@@ -40,6 +40,8 @@ Whether you're running development environments, staging servers, internal tools
 
 1. Create a `docker-compose.yml` file:
 
+Images are published for every release tag (`:0.2.0`, `:0.2`, `:latest` — see the [releases](https://github.com/Tulupovden/Conslee/releases)).
+
 ```yaml
 services:
   conslee:
