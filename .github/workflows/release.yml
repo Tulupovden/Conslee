@@ -2,14 +2,13 @@ name: release
 
 # Publishes the container image to GitHub Container Registry.
 #
-# Triggered by a version tag (v1.2.3) or by publishing a GitHub release, so
-# cutting a release is: push a tag, check the run, write the release notes.
+# Triggered by a version tag (v1.2.3), so cutting a release is: push a tag,
+# check the run, write the release notes. Publishing the GitHub release
+# afterwards does NOT rebuild — the tag already did.
 on:
   push:
     tags:
       - "v*"
-  release:
-    types: [published]
   workflow_dispatch:
 
 permissions:
