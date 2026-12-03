@@ -224,4 +224,24 @@ describe("ServiceCard settings", () => {
     });
     expect(container.querySelector(".status-proxy-error")).toBeNull();
   });
+
+  it("links the gated tooltip to the README section", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: true,
+        json: async () => ({ status: "gated", error: "redirected to idp.example.com" }),
+        text: async () => "",
+      })),
+    );
+
+    const { container } = renderCard();
+
+    await waitFor(() => {
+      expect(container.querySelector(".proxy-warning-link")).not.toBeNull();
+    });
+    const link = container.querySelector(".proxy-warning-link") as HTMLAnchorElement;
+    expect(link.href).toContain("#services-behind-an-authentication-proxy");
+    expect(link.rel).toContain("noopener");
+  });
 });

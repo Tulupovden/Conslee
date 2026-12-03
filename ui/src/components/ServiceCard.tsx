@@ -7,6 +7,9 @@ import { useProxyHealthCheck, useTargetHealthCheck } from "../hooks/useHealthChe
 import { useCardGridColumns } from "../hooks/useCardGridColumns";
 
 // Icon components
+const GATED_DOCS_URL =
+  "https://github.com/Tulupovden/Conslee#services-behind-an-authentication-proxy";
+
 const ContainerIcon = () => (
   <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ display: "block" }}>
     <path d="M22 7.7c0-.6-.4-1.2-.8-1.5l-6.3-3.9a1.72 1.72 0 0 0-1.8 0L7.8 6.2c-.4.3-.8.9-.8 1.5v8.5c0 .6.4 1.2.8 1.5l6.3 3.9a1.72 1.72 0 0 0 1.8 0l6.3-3.9c.4-.3.8-.9.8-1.5Z"/>
@@ -435,8 +438,21 @@ const ServiceCard: React.FC<Props> = ({
                 >
                   🔒
                 </span>
-                <span className="proxy-warning-popover">
+                <span className="proxy-warning-popover proxy-warning-popover-interactive">
                   {proxyGated ? proxyGatedTitle : targetGatedTitle}
+                  {proxyGated && (
+                    <>
+                      {" "}
+                      <a
+                        href={GATED_DOCS_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="proxy-warning-link"
+                      >
+                        {t("serviceCard.gatedDocsLink")}
+                      </a>
+                    </>
+                  )}
                 </span>
               </span>
             )}

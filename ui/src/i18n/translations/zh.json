@@ -106,6 +106,7 @@
     "unsavedChanges": "Unsaved changes",
     "saveFailed": "Could not save changes",
     "gated": "Authentication gate",
+    "gatedDocsLink": "了解更多",
     "proxyGatedHint": "An authentication layer in front of {{host}} answered the probe (redirect to an SSO login, or 401/403). This is normal for a service protected by Authelia/Authentik/oauth2-proxy — nothing to fix. Note that Conslee is not in the request chain for this host, so on-demand wake-up does not work until the traffic goes through Conslee.",
     "targetGatedHint": "The application at {{target}} requires authentication (401/403), so its health cannot be checked automatically. This is not an error.",
     "skipProxyCheckLabel": "Skip reverse-proxy health check",

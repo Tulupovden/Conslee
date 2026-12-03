@@ -4070,6 +4070,26 @@ select.container-select.opening {
   border-color: rgba(96, 165, 250, 0.35);
 }
 
+/* Popover that contains a link: let the pointer reach it, and bridge the gap
+   between the icon and the popover so hover is not lost on the way. */
+.proxy-warning-group:hover .proxy-warning-popover-interactive {
+  pointer-events: auto;
+}
+
+.proxy-warning-popover-interactive::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -8px;
+  height: 8px;
+}
+
+.proxy-warning-link {
+  color: #93c5fd;
+  text-decoration: underline;
+}
+
 /* Scheduler clock in System Settings */
 
 .system-clock {
